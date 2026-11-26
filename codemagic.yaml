@@ -1,0 +1,28 @@
+workflows:
+  ios-sideload-unsigned:
+    name: English Grade 11 (iOS Student Unsigned IPA for PC Sideloading)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Install CocoaPods dependencies
+        script: |
+          cd ios
+          pod install
+      - name: Build Unsigned iOS IPA (Sideloadly / AltStore / SideStore)
+        script: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign --dart-define=STUDENT_ONLY=true
+          mkdir -p dist_ios/Payload
+          cp -R build/ios/iphoneos/Runner.app dist_ios/Payload/
+          cd dist_ios
+          zip -r -y "EnglishGrade11-Student-iOS-Unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "EnglishGrade11-Student-iOS-Unsigned.ipa"
+    artifacts:
+      - dist_ios/EnglishGrade11-Student-iOS-Unsigned.ipa
