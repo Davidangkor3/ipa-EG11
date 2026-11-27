@@ -38,7 +38,7 @@ jobs:
         run: flutter pub get
 
       - name: Run static analysis
-        run: dart analyze --no-fatal-warnings --no-fatal-infos lib
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos lib
 
       - name: Determine signing mode
         id: signing
