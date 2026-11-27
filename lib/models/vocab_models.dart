@@ -122,6 +122,8 @@ class LeaderboardEntry {
   DateTime? joinedAt;
   DateTime updatedAt;
   String deviceId;
+  bool isPro;
+  String proSignature;
 
   LeaderboardEntry({
     required this.studentName,
@@ -151,6 +153,8 @@ class LeaderboardEntry {
     this.joinedAt,
     DateTime? updatedAt,
     this.deviceId = '',
+    this.isPro = false,
+    this.proSignature = '',
   })  : unlockedUnits = List<int>.from(unlockedUnits ?? const [1, 2, 3]),
         unlockedBadges = List<String>.from(unlockedBadges ?? const []),
         updatedAt = updatedAt ?? DateTime.now();
@@ -183,6 +187,8 @@ class LeaderboardEntry {
     DateTime? joinedAt,
     DateTime? updatedAt,
     String? deviceId,
+    bool? isPro,
+    String? proSignature,
   }) =>
       LeaderboardEntry(
         studentName: studentName ?? this.studentName,
@@ -212,6 +218,8 @@ class LeaderboardEntry {
         joinedAt: joinedAt ?? this.joinedAt,
         updatedAt: updatedAt ?? this.updatedAt,
         deviceId: deviceId ?? this.deviceId,
+        isPro: isPro ?? this.isPro,
+        proSignature: proSignature ?? this.proSignature,
       );
 
   Map<String, dynamic> toJson() => {
@@ -242,6 +250,8 @@ class LeaderboardEntry {
         'joinedAt': joinedAt?.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
         'deviceId': deviceId,
+        'isPro': isPro,
+        'proSignature': proSignature,
       };
 
   factory LeaderboardEntry.fromJson(Map<String, dynamic> json) =>
@@ -285,6 +295,8 @@ class LeaderboardEntry {
         updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
             DateTime.now(),
         deviceId: json['deviceId'] as String? ?? '',
+        isPro: json['isPro'] as bool? ?? false,
+        proSignature: json['proSignature'] as String? ?? '',
       );
 }
 

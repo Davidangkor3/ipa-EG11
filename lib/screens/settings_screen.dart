@@ -51,6 +51,8 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onClearCustomWallpaper;
   final VoidCallback onViewAboutDetails;
   final ValueChanged<BuildContext>? onViewAboutDetailsWithContext;
+  final bool isProUnlocked;
+  final Future<bool> Function()? onUpgradeToPro;
   final Future<void> Function({
     required int ratingStars,
     required String difficulty,
@@ -98,6 +100,8 @@ class SettingsScreen extends StatefulWidget {
     required this.onClearCustomWallpaper,
     required this.onViewAboutDetails,
     this.onViewAboutDetailsWithContext,
+    this.isProUnlocked = true,
+    this.onUpgradeToPro,
     this.onSubmitStudentFeedback,
   });
 
@@ -1045,6 +1049,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       uiTheme: activeTheme,
                                       bgColorIndex: _bgColorIndex,
                                       customBgImagePath: _customBgImagePath,
+                                      isProUnlocked: widget.isProUnlocked,
+                                      onUpgradeToPro: widget.onUpgradeToPro,
                                       onFontStyleChanged: (font) {
                                         if (mounted) {
                                           setState(() => _uiFontStyle = font);

@@ -194,6 +194,7 @@ class StudyLearningHubScreen extends StatefulWidget {
   final bool isTeacherMode;
   final void Function(String text)? onSpeakText;
   final void Function(int pointsEarned, String reason)? onEarnStudyXp;
+  final VoidCallback? onOpenSkyCatcher;
 
   const StudyLearningHubScreen({
     super.key,
@@ -206,6 +207,7 @@ class StudyLearningHubScreen extends StatefulWidget {
     this.isTeacherMode = false,
     this.onSpeakText,
     this.onEarnStudyXp,
+    this.onOpenSkyCatcher,
   });
 
   @override
@@ -1394,6 +1396,25 @@ class _StudyLearningHubScreenState extends State<StudyLearningHubScreen>
           'Daily Activity',
           style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
         ),
+        actions: [
+          if (widget.onOpenSkyCatcher != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF0EA5E9).withValues(alpha: 0.22),
+                  foregroundColor: const Color(0xFF7DD3FC),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: widget.onOpenSkyCatcher,
+                icon: const Icon(Icons.sports_esports_rounded, size: 17),
+                label: const Text(
+                  'Sky Catcher',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
+            ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: const Color(0xFF38BDF8),

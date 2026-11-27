@@ -602,7 +602,33 @@ bool verifyUnitActivationCode({
   if (cleanCode.toLowerCase() == expected.toLowerCase()) {
     return true;
   }
-  // Master backup key for teachers/administrators
-  final masterKey = 'MASTER-U$unitNumber';
-  return cleanCode.toUpperCase() == masterKey;
+  return false;
+}
+
+/// Generates the device-bound 8-character PRO Tier ($3.00 ABA PayWay) activation code.
+/// Money-only unlock: cannot be bypassed with Stars or Diamonds.
+String generateProActivationCode({required String requestId}) {
+  final cleanId = requestId.trim().toUpperCase();
+  return generateActivationCodeForRequest('EG11-PRO3USD-$cleanId');
+}
+
+/// Verifies whether [enteredCode] is a valid device-bound PRO Tier activation key.
+bool verifyProActivationCode({
+  required String requestId,
+  required String enteredCode,
+}) {
+  final cleanCode = enteredCode.trim();
+  if (cleanCode.isEmpty) return false;
+  final expected = generateProActivationCode(requestId: requestId);
+  return cleanCode.toLowerCase() == expected.toLowerCase();
+}
+
+/// Computes a tamper-evident integrity signature binding Pro status to a device & student.
+String computeProIntegritySignature({
+  required String deviceId,
+  required String studentName,
+}) {
+  final seed =
+      'EG11-PRO-SIG-${deviceId.trim().toUpperCase()}-${studentName.trim().toUpperCase()}';
+  return generateActivationCodeForRequest(seed);
 }

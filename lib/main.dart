@@ -23,6 +23,8 @@ import 'screens/monthly_test_screen.dart';
 import 'screens/reward_wheel_dialog.dart';
 import 'screens/settings_screen.dart';
 import 'screens/study_learning_hub_screen.dart';
+import 'screens/vocab_sky_catcher_screen.dart';
+import 'screens/youtube_video_challenge_screen.dart';
 import 'screens/teacher_game_editor_dialog.dart';
 import 'screens/teacher_custom_task_dialog.dart';
 import 'screens/teacher_management_screen.dart';
@@ -2247,9 +2249,11 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         _appSwitchLockoutUntilMs =
             (settings[kAppSwitchLockoutUntilMsKey] as num).toInt();
       }
+      const legacyDefaultClientId = '';
+      const legacyDefaultClientSecret = '';
       if (settings['googleDesktopClientId'] is String) {
         final savedId = (settings['googleDesktopClientId'] as String).trim();
-        if (savedId.isNotEmpty) {
+        if (savedId.isNotEmpty && savedId != legacyDefaultClientId) {
           _googleDesktopClientId = savedId;
           _syncService.desktopOAuthClientId = _googleDesktopClientId;
         }
@@ -2257,7 +2261,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       if (settings['googleDesktopClientSecret'] is String) {
         final savedSecret =
             (settings['googleDesktopClientSecret'] as String).trim();
-        if (savedSecret.isNotEmpty) {
+        if (savedSecret.isNotEmpty &&
+            savedSecret != legacyDefaultClientSecret) {
           _googleDesktopClientSecret = savedSecret;
           _syncService.desktopOAuthClientSecret = _googleDesktopClientSecret;
         }
@@ -4262,11 +4267,237 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     );
   }
 
+  bool get _isCurrentStudentPro {
+    if (_canTeacherEdit) return true;
+    final entry = _currentStudentEntry;
+    if (entry == null || !entry.isPro) return false;
+    // Accept Teacher-cloud granted Pro OR valid device-bound integrity signature
+    if (entry.proSignature.trim().isEmpty) return true;
+    final expected = computeProIntegritySignature(
+      deviceId: _deviceInstallId,
+      studentName: _currentStudentName,
+    );
+    return entry.proSignature.trim().toLowerCase() == expected.toLowerCase();
+  }
+
+  Future<bool> _openProUpgradeDialog() async {
+    if (_isCurrentStudentPro) return true;
+    final reqId = _deviceInstallId.trim().isNotEmpty
+        ? _deviceInstallId.trim().toUpperCase()
+        : 'EG11-DEVICE';
+    final keyCtrl = TextEditingController();
+    String? errText;
+
+    final unlocked = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: const Row(
+            children: [
+              Text('👑 ', style: TextStyle(fontSize: 22)),
+              Expanded(
+                child: Text(
+                  'Upgrade to PRO (\$3.00)',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'One-Time \$3.00 via ABA PayWay (Money Only)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                          color: Color(0xFF92400E),
+                        ),
+                      ),
+                      SizedBox(height: 6),
+                      Text(
+                        '• Exclusive Khmer Royal Style Theme\n• Custom Photo Wallpapers & Gold PRO Badge\n• 100% Ad-Free & Fair Learning (no pay-to-win)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.4,
+                          color: Color(0xFF78350F),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Device ID: $reqId',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Copy Device ID',
+                        icon: const Icon(Icons.copy_rounded, size: 17),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: reqId));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Device ID copied!')),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF005C7A),
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  onPressed: () async {
+                    try {
+                      if (!kIsWeb && Platform.isWindows) {
+                        await Process.start(
+                          'powershell',
+                          [
+                            '-NoProfile',
+                            '-Command',
+                            "Start-Process '$kAbaPayWayPaymentLinkUrl'",
+                          ],
+                          runInShell: false,
+                        );
+                      } else if (!kIsWeb) {
+                        await const MethodChannel('vocab_bank/tts')
+                            .invokeMethod(
+                          'openBrowserUrl',
+                          {'url': kAbaPayWayPaymentLinkUrl},
+                        );
+                      } else {
+                        await Clipboard.setData(
+                          const ClipboardData(text: kAbaPayWayPaymentLinkUrl),
+                        );
+                      }
+                    } catch (_) {
+                      await Clipboard.setData(
+                        const ClipboardData(text: kAbaPayWayPaymentLinkUrl),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.payment_rounded, size: 19),
+                  label: const Text(
+                    'Pay \$3.00 Online with ABA PayWay',
+                    style: TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: keyCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Enter 8-Char PRO Activation Key',
+                    errorText: errText,
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final ok = verifyProActivationCode(
+                  requestId: reqId,
+                  enteredCode: keyCtrl.text,
+                );
+                if (!ok) {
+                  setDialogState(() {
+                    errText = 'Invalid PRO key for this Device ID.';
+                  });
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              child: const Text('Activate PRO'),
+            ),
+          ],
+        ),
+      ),
+    );
+    keyCtrl.dispose();
+
+    if (unlocked == true && mounted) {
+      final sig = computeProIntegritySignature(
+        deviceId: reqId,
+        studentName: _currentStudentName,
+      );
+      final norm = _currentStudentName.trim().toLowerCase();
+      setState(() {
+        final idx = _leaderboard.indexWhere(
+          (e) => e.studentName.trim().toLowerCase() == norm,
+        );
+        if (idx >= 0) {
+          _leaderboard[idx].isPro = true;
+          _leaderboard[idx].proSignature = sig;
+          _leaderboard[idx].updatedAt = DateTime.now();
+          globalLeaderboardNotifier.value = List.from(_leaderboard);
+        }
+      });
+      await _syncService.saveLeaderboardLocally(
+        _leaderboard,
+        publishToCloud: true,
+        teacherIpHint: _teacherIpHint,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('👑 PRO Tier Activated! Enjoy Khmer Royal Theme!'),
+          ),
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
   void _openSettingsScreen() {
     Navigator.of(context).push(
       buildSmoothPageRoute(
         SettingsScreen(
           isStudentOnlyDevice: _isStudentOnlyDevice,
+          isProUnlocked: _isCurrentStudentPro,
+          onUpgradeToPro: _openProUpgradeDialog,
           currentStudentName: _currentStudentName,
           linkedGoogleAccount: _linkedGoogleAccount,
           profileAvatar: _buildStudentProfileAvatar(radius: 20),
@@ -10387,6 +10618,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           learnedUnitNumbers: learnedUnitNumbers,
           isTeacherMode: !_isStudentOnlyDevice,
           onSpeakText: (text) => speakWordAloud(text),
+          onOpenSkyCatcher: _openVocabSkyCatcherGame,
           onEarnStudyXp: (pointsEarned, reason) {
             if (pointsEarned <= 0 || _currentStudentName.trim().isEmpty) return;
             final norm = _currentStudentName.trim().toLowerCase();
@@ -10396,6 +10628,139 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
               );
               if (idx >= 0) {
                 _leaderboard[idx].totalPoints += pointsEarned;
+                _leaderboard[idx].updatedAt = DateTime.now();
+                _leaderboard
+                    .sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
+                globalLeaderboardNotifier.value = List.from(_leaderboard);
+              }
+            });
+            unawaited(
+              _syncService.saveLeaderboardLocally(
+                _leaderboard,
+                publishToCloud: true,
+                teacherIpHint: _teacherIpHint,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openUnitVideoChallenge(UnitVideoChallengeSpec spec) async {
+    final studentName = _currentStudentName.trim().isNotEmpty
+        ? _currentStudentName.trim()
+        : (_teacherDisplayName.trim().isNotEmpty
+            ? _teacherDisplayName.trim()
+            : 'Student');
+
+    final hasPlayedBefore = hasPriorAttemptForStudentItem(
+      _submissions,
+      studentName: _currentStudentName,
+      itemId: spec.id,
+    );
+    final exitController = EarlyExitCompletionController();
+
+    await Navigator.of(context).push(
+      buildSmoothPageRoute(
+        EarlyExitPenaltyGuard(
+          controller: exitController,
+          dialogTitle: 'Leave Video Game?',
+          dialogMessage: hasPlayedBefore
+              ? 'Are you sure you want to leave "${spec.title}"?'
+              : 'If you leave "${spec.title}" before finishing, you will lose 5 points and 2 stars.\n\nDo you want to leave anyway?',
+          onAbandonedWithPenalty: hasPlayedBefore
+              ? null
+              : () => _applyEarlyExitPenalty(
+                    '${spec.title} (Video Game)',
+                    itemId: spec.id,
+                  ),
+          child: YouTubeVideoChallengeScreen(
+            spec: spec,
+            studentName: studentName,
+            onPlaySfx: (effect) => unawaited(playAppSoundEffect(effect)),
+            onCompleted: (earnedPoints, maxPoints, bonusStars) {
+              exitController.markCompleted();
+              if (_currentStudentName.trim().isEmpty) return;
+              final alreadyPlayed = hasPriorAttemptForStudentItem(
+                _submissions,
+                studentName: _currentStudentName,
+                itemId: spec.id,
+              );
+              _recordStudentPointsAndSubmission(
+                unitId: '${spec.parentUnitNumber}A',
+                itemType: 'game',
+                itemId: spec.id,
+                itemTitle: '${spec.title} (Video Game)',
+                pointsEarned: earnedPoints,
+                maxPoints: maxPoints,
+              );
+              // Award extra bonus stars (up to 5 stars total on first completion!)
+              if (!alreadyPlayed && bonusStars > 0) {
+                final norm = _currentStudentName.trim().toLowerCase();
+                setState(() {
+                  final idx = _leaderboard.indexWhere(
+                    (e) => e.studentName.trim().toLowerCase() == norm,
+                  );
+                  if (idx >= 0) {
+                    _leaderboard[idx].totalStars += bonusStars;
+                    _leaderboard[idx].updatedAt = DateTime.now();
+                    globalLeaderboardNotifier.value = List.from(_leaderboard);
+                  }
+                });
+                unawaited(
+                  _syncService.saveLeaderboardLocally(
+                    _leaderboard,
+                    publishToCloud: true,
+                    teacherIpHint: _teacherIpHint,
+                  ),
+                );
+              }
+              showCongratulationsBillboard(
+                context: context,
+                title: '${spec.title} (Video Game)',
+                studentName: _currentStudentName,
+                score: earnedPoints,
+                total: maxPoints,
+                subtitle: 'Unit ${spec.parentUnitNumber} YouTube Video Challenge',
+                onDone: () {
+                  if (mounted) {
+                    Navigator.of(context).maybePop();
+                  }
+                },
+              );
+            },
+          ),
+        ),
+        enabled: _screenTransitionsEnabled,
+      ),
+    );
+  }
+
+  Future<void> _openVocabSkyCatcherGame() async {
+    final studentName = _currentStudentName.trim().isNotEmpty
+        ? _currentStudentName.trim()
+        : (_teacherDisplayName.trim().isNotEmpty
+            ? _teacherDisplayName.trim()
+            : 'Student');
+
+    await Navigator.of(context).push(
+      buildSmoothPageRoute(
+        VocabSkyCatcherScreen(
+          studentName: studentName,
+          categories: _categories,
+          onSpeakText: (text) => speakWordAloud(text),
+          onPlaySfx: (effect) => unawaited(playAppSoundEffect(effect)),
+          onGameFinished: (pointsEarned, starsEarned, summary) {
+            if (_currentStudentName.trim().isEmpty) return;
+            final norm = _currentStudentName.trim().toLowerCase();
+            setState(() {
+              final idx = _leaderboard.indexWhere(
+                (e) => e.studentName.trim().toLowerCase() == norm,
+              );
+              if (idx >= 0) {
+                _leaderboard[idx].totalPoints += pointsEarned;
+                _leaderboard[idx].totalStars += starsEarned;
                 _leaderboard[idx].updatedAt = DateTime.now();
                 _leaderboard
                     .sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
@@ -16131,11 +16496,25 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                       ),
                     ),
                     const SizedBox(height: 16),
+                    if (kDefaultUnitVideoChallenges
+                        .containsKey(unitNumber)) ...[
+                      UnitVideoChallengeCarousel(
+                        specs: kDefaultUnitVideoChallenges[unitNumber]!,
+                        isCompleted: (specId) => hasPriorAttemptForStudentItem(
+                          _submissions,
+                          studentName: _currentStudentName,
+                          itemId: specId,
+                        ),
+                        onPlaySpec: _openUnitVideoChallenge,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     LayoutBuilder(
                       builder: (context, gridConstraints) {
-                        final cols = gridConstraints.maxWidth >= 660 ? 2 : 1;
+                        // Always 2 columns: Row 1 = Unit 1A & Unit 1B, Row 2 = Test 1 & Test 2!
+                        const cols = 2;
                         final spacing =
-                            gridConstraints.maxWidth < 400 ? 12.0 : 18.0;
+                            gridConstraints.maxWidth < 400 ? 10.0 : 16.0;
                         final cardWidth = (gridConstraints.maxWidth -
                                 (spacing * (cols - 1))) /
                             cols;

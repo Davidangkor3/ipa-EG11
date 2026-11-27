@@ -134,7 +134,7 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'ABA PayWay link copied! Open it in your browser to pay \$1.00.',
+              'ABA PayWay link copied! Open it in your browser to pay \$0.50.',
             ),
           ),
         );
@@ -147,7 +147,7 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'ABA PayWay link copied! Open it in your browser to pay \$1.00.',
+              'ABA PayWay link copied! Open it in your browser to pay \$0.50.',
             ),
           ),
         );
@@ -565,7 +565,7 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
             onPressed: _openAbaPayWayLink,
             icon: const Icon(Icons.payment_rounded, size: 20),
             label: const Text(
-              'Pay \$1.00 Online with ABA PayWay',
+              'Pay \$0.50 Online with ABA PayWay',
               style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
             ),
           ),

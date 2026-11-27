@@ -15,6 +15,8 @@ class AppearanceSettingsScreen extends StatefulWidget {
   final ValueChanged<int> onBgColorChanged;
   final Future<String?> Function() onPickCustomWallpaper;
   final VoidCallback onClearCustomWallpaper;
+  final bool isProUnlocked;
+  final Future<bool> Function()? onUpgradeToPro;
 
   const AppearanceSettingsScreen({
     super.key,
@@ -27,6 +29,8 @@ class AppearanceSettingsScreen extends StatefulWidget {
     required this.onBgColorChanged,
     required this.onPickCustomWallpaper,
     required this.onClearCustomWallpaper,
+    this.isProUnlocked = true,
+    this.onUpgradeToPro,
   });
 
   @override
@@ -47,6 +51,7 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
   late AppVisualTheme _uiTheme;
   late int _bgColorIndex;
   late String _customBgImagePath;
+  late bool _isProUnlocked;
   bool _pickingWallpaper = false;
 
   @override
@@ -58,6 +63,7 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
     _uiTheme = widget.uiTheme;
     _bgColorIndex = widget.bgColorIndex.clamp(0, kBgColorOptions.length - 1);
     _customBgImagePath = widget.customBgImagePath;
+    _isProUnlocked = widget.isProUnlocked;
   }
 
   @override
@@ -246,6 +252,9 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
             : accent)
         : unselectedBorder;
 
+    final isLockedProTheme =
+        themeOpt == AppVisualTheme.khmer && !_isProUnlocked;
+
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
       width: width,
@@ -273,7 +282,21 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
         child: InkWell(
           key: ValueKey('theme_option_${themeOpt.name}'),
           borderRadius: BorderRadius.circular(16),
-          onTap: () {
+          onTap: () async {
+            if (isLockedProTheme) {
+              if (widget.onUpgradeToPro != null) {
+                final unlocked = await widget.onUpgradeToPro!();
+                if (unlocked && mounted) {
+                  setState(() {
+                    _isProUnlocked = true;
+                    _uiTheme = themeOpt;
+                  });
+                  appVisualThemeNotifier.value = themeOpt;
+                  widget.onThemeChanged?.call(themeOpt);
+                }
+              }
+              return;
+            }
             setState(() => _uiTheme = themeOpt);
             appVisualThemeNotifier.value = themeOpt;
             widget.onThemeChanged?.call(themeOpt);
@@ -297,7 +320,7 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
                     ),
                   ),
                   child: Icon(
-                    icon,
+                    isLockedProTheme ? Icons.lock_rounded : icon,
                     size: 15,
                     color: themeOpt == AppVisualTheme.classic
                         ? const Color(0xFF1E293B)
@@ -317,7 +340,29 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
                     ),
                   ),
                 ),
-                if (selected) ...[
+                if (isLockedProTheme) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      '👑 PRO \$3',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ] else if (selected) ...[
                   const SizedBox(width: 6),
                   Icon(
                     Icons.check_circle_rounded,
