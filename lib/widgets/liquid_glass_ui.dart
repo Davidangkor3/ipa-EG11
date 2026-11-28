@@ -110,8 +110,55 @@ RoundedRectangleBorder appThemedCardShape(
   }
 }
 
+/// Applies the Cambodian Khmer typography hierarchy cleanly:
+/// - **Moul Light (`MoulLight`)** on titles/headlines only (display, headline, titleLarge/Medium)
+/// - Standard clean sans-serif on all body & label text.
+/// Student names separately opt into `'Bokor'` via `kKhmerNameFontFallback`.
+const List<String> kKhmerTitleFontFallback = ['MoulLight'];
+const List<String> kKhmerNameFontFallback = ['Bokor'];
+
+ThemeData _applyKhmerTitleTypography(ThemeData base) {
+  TextStyle? withTitleFallback(TextStyle? s) =>
+      (s ?? const TextStyle()).copyWith(
+        fontFamilyFallback: kKhmerTitleFontFallback,
+      );
+  final t = base.textTheme;
+  return base.copyWith(
+    textTheme: t.copyWith(
+      displayLarge: withTitleFallback(t.displayLarge),
+      displayMedium: withTitleFallback(t.displayMedium),
+      displaySmall: withTitleFallback(t.displaySmall),
+      headlineLarge: withTitleFallback(t.headlineLarge),
+      headlineMedium: withTitleFallback(t.headlineMedium),
+      headlineSmall: withTitleFallback(t.headlineSmall),
+      titleLarge: withTitleFallback(t.titleLarge),
+      titleMedium: withTitleFallback(t.titleMedium),
+    ),
+    appBarTheme: base.appBarTheme.copyWith(
+      titleTextStyle: (base.appBarTheme.titleTextStyle ??
+              t.titleLarge ??
+              const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))
+          .copyWith(fontFamilyFallback: kKhmerTitleFontFallback),
+    ),
+  );
+}
+
 /// Builds the Material + Cupertino theme matching [theme].
 ThemeData buildAppTheme({
+  required AppVisualTheme theme,
+  required ColorScheme colorScheme,
+  String? fontFamily,
+}) {
+  return _applyKhmerTitleTypography(
+    _buildBaseAppTheme(
+      theme: theme,
+      colorScheme: colorScheme,
+      fontFamily: fontFamily,
+    ),
+  );
+}
+
+ThemeData _buildBaseAppTheme({
   required AppVisualTheme theme,
   required ColorScheme colorScheme,
   String? fontFamily,

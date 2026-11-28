@@ -44,4 +44,12 @@ flutter:
     - assets/game_covers/
     - assets/audio/
     - assets/rpg/
+    - assets/avatars/
+  fonts:
+    - family: Bokor
+      fonts:
+        - asset: assets/fonts/Bokor-Regular.ttf
+    - family: MoulLight
+      fonts:
+        - asset: assets/fonts/Moulpali-Regular.ttf
 

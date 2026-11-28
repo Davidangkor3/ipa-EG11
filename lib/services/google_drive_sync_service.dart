@@ -4,6 +4,7 @@ import '../utils/io_compat.dart';
 import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
 import 'package:extension_google_sign_in_as_googleapis_auth/extension_google_sign_in_as_googleapis_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
@@ -57,6 +58,8 @@ class GoogleDriveSyncService {
       'unit1_book_homework_palsophakdiy_v3';
   static const String cloudSubmissionsTopic =
       'unit1_book_submissions_palsophakdiy_v3';
+  static const String cloudPresenceTopic =
+      'unit1_book_presence_palsophakdiy_v1';
 
   static HttpServer? _wifiHttpServer;
   static RawDatagramSocket? _wifiUdpSocket;
@@ -68,6 +71,10 @@ class GoogleDriveSyncService {
   /// Optional callback invoked on the Teacher .exe whenever a new student submission arrives over Wi-Fi or Cloud.
   static void Function(StudentSubmissionRecord submission)?
       onTeacherReceivedNewSubmission;
+
+  /// Optional callback invoked on the Teacher .exe whenever a student presence heartbeat arrives over Wi-Fi LAN.
+  static void Function(StudentPresenceRecord presence)?
+      onTeacherReceivedStudentPresence;
 
   /// Optional callback invoked on the Teacher .exe whenever a student leaderboard
   /// profile or score update arrives over Wi-Fi LAN.
@@ -1772,6 +1779,102 @@ class GoogleDriveSyncService {
     } catch (_) {}
   }
 
+  /// Sends a lightweight online presence heartbeat from a student device to both
+  /// the Teacher PC Wi-Fi server (if configured) and the free Internet Cloud Relay.
+  Future<void> sendStudentPresenceHeartbeat({
+    required String studentName,
+    required String studentClass,
+    required String deviceId,
+    required String platform,
+    required String activity,
+    String? teacherIpHint,
+  }) async {
+    final trimmedName = studentName.trim();
+    if (trimmedName.isEmpty) return;
+    final record = StudentPresenceRecord(
+      studentName: trimmedName,
+      studentClass: studentClass.trim(),
+      deviceId: deviceId.trim(),
+      platform: platform.trim(),
+      activity: activity.trim().isEmpty ? 'Home' : activity.trim(),
+      lastSeenMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    // 1. Send directly to Teacher PC Local Wi-Fi Server if on school LAN (native only)
+    if (!kIsWeb && teacherIpHint != null && teacherIpHint.trim().isNotEmpty) {
+      try {
+        final uri = Uri.parse(
+          'http://${teacherIpHint.trim()}:$wifiSyncHttpPort/student_presence',
+        );
+        await http
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode(record.toJson()),
+            )
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
+
+    // 2. Publish to free Internet Cloud Presence Relay (works on Android, iOS & Web PWA!)
+    try {
+      final uri = Uri.parse('https://ntfy.sh/$cloudPresenceTopic');
+      await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'type': 'unit1_presence_v1',
+              'presence': record.toJson(),
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  /// Fetches recent student heartbeats from the Cloud Presence Relay so the
+  /// Teacher Windows .exe can see who is currently online in real time.
+  Future<List<StudentPresenceRecord>> fetchOnlineStudentsFromCloud({
+    int windowMinutes = 10,
+  }) async {
+    final byKey = <String, StudentPresenceRecord>{};
+    try {
+      final uri = Uri.parse(
+        'https://ntfy.sh/$cloudPresenceTopic/json?poll=1&since=${windowMinutes}m',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 6));
+      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+        final lines = resp.body
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty);
+        for (final line in lines) {
+          try {
+            final msgObj = jsonDecode(line) as Map<String, dynamic>;
+            final msgStr = msgObj['message'] as String?;
+            if (msgStr != null && msgStr.startsWith('{')) {
+              final data = jsonDecode(msgStr) as Map<String, dynamic>;
+              final raw = data['presence'];
+              if (raw is Map<String, dynamic>) {
+                final rec = StudentPresenceRecord.fromJson(raw);
+                if (rec.studentName.trim().isNotEmpty) {
+                  final key = rec.studentName.trim().toLowerCase();
+                  final existing = byKey[key];
+                  if (existing == null || rec.lastSeenMs >= existing.lastSeenMs) {
+                    byKey[key] = rec;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    final list = byKey.values.toList()
+      ..sort((a, b) => b.lastSeenMs.compareTo(a.lastSeenMs));
+    return list;
+  }
+
   /// Polls the Cloud Submissions Relay and merges any new student submissions,
   /// returning newly arrived submissions so the Teacher .exe can pop up live alerts!
   Future<List<StudentSubmissionRecord>> syncSubmissionsFromCloud({
@@ -2778,6 +2881,19 @@ class GoogleDriveSyncService {
               req.response.headers.contentType = ContentType.json;
               req.response
                   .write(jsonEncode(merged.map((e) => e.toJson()).toList()));
+              await req.response.close();
+              return;
+            }
+            if (req.uri.path == '/student_presence' && req.method == 'POST') {
+              final body = await utf8.decoder.bind(req).join();
+              final map = jsonDecode(body) as Map<String, dynamic>;
+              final presence = StudentPresenceRecord.fromJson(map);
+              if (presence.studentName.trim().isNotEmpty &&
+                  onTeacherReceivedStudentPresence != null) {
+                onTeacherReceivedStudentPresence!(presence);
+              }
+              req.response.headers.contentType = ContentType.json;
+              req.response.write(jsonEncode({'ok': true}));
               await req.response.close();
               return;
             }
@@ -3976,5 +4092,53 @@ class _BearerAuthClient extends http.BaseClient {
   void close() {
     _inner.close();
     super.close();
+  }
+}
+
+/// Live student online presence heartbeat record shown in the Teacher Windows .exe.
+class StudentPresenceRecord {
+  final String studentName;
+  final String studentClass;
+  final String deviceId;
+  final String platform;
+  final String activity;
+  final int lastSeenMs;
+
+  const StudentPresenceRecord({
+    required this.studentName,
+    this.studentClass = '',
+    this.deviceId = '',
+    this.platform = 'Android',
+    this.activity = 'Home',
+    required this.lastSeenMs,
+  });
+
+  bool get isOnline =>
+      DateTime.now().millisecondsSinceEpoch - lastSeenMs <= 120000;
+
+  int get secondsAgo {
+    final diff = DateTime.now().millisecondsSinceEpoch - lastSeenMs;
+    return diff < 0 ? 0 : diff ~/ 1000;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'studentName': studentName,
+        'studentClass': studentClass,
+        'deviceId': deviceId,
+        'platform': platform,
+        'activity': activity,
+        'lastSeenMs': lastSeenMs,
+      };
+
+  factory StudentPresenceRecord.fromJson(Map<String, dynamic> json) {
+    return StudentPresenceRecord(
+      studentName: (json['studentName'] as String? ?? '').trim(),
+      studentClass: (json['studentClass'] as String? ?? '').trim(),
+      deviceId: (json['deviceId'] as String? ?? '').trim(),
+      platform: (json['platform'] as String? ?? 'Android').trim(),
+      activity: (json['activity'] as String? ?? 'Home').trim(),
+      lastSeenMs: (json['lastSeenMs'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+    );
   }
 }

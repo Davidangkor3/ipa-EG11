@@ -124,6 +124,8 @@ class LeaderboardEntry {
   String deviceId;
   bool isPro;
   String proSignature;
+  int consecutivePerfectFirstAttempt;
+  int bestPerfectFirstAttemptStreak;
 
   LeaderboardEntry({
     required this.studentName,
@@ -155,6 +157,8 @@ class LeaderboardEntry {
     this.deviceId = '',
     this.isPro = false,
     this.proSignature = '',
+    this.consecutivePerfectFirstAttempt = 0,
+    this.bestPerfectFirstAttemptStreak = 0,
   })  : unlockedUnits = List<int>.from(unlockedUnits ?? const [1, 2, 3]),
         unlockedBadges = List<String>.from(unlockedBadges ?? const []),
         updatedAt = updatedAt ?? DateTime.now();
@@ -189,6 +193,8 @@ class LeaderboardEntry {
     String? deviceId,
     bool? isPro,
     String? proSignature,
+    int? consecutivePerfectFirstAttempt,
+    int? bestPerfectFirstAttemptStreak,
   }) =>
       LeaderboardEntry(
         studentName: studentName ?? this.studentName,
@@ -220,6 +226,10 @@ class LeaderboardEntry {
         deviceId: deviceId ?? this.deviceId,
         isPro: isPro ?? this.isPro,
         proSignature: proSignature ?? this.proSignature,
+        consecutivePerfectFirstAttempt: consecutivePerfectFirstAttempt ??
+            this.consecutivePerfectFirstAttempt,
+        bestPerfectFirstAttemptStreak: bestPerfectFirstAttemptStreak ??
+            this.bestPerfectFirstAttemptStreak,
       );
 
   Map<String, dynamic> toJson() => {
@@ -252,6 +262,8 @@ class LeaderboardEntry {
         'deviceId': deviceId,
         'isPro': isPro,
         'proSignature': proSignature,
+        'consecutivePerfectFirstAttempt': consecutivePerfectFirstAttempt,
+        'bestPerfectFirstAttemptStreak': bestPerfectFirstAttemptStreak,
       };
 
   factory LeaderboardEntry.fromJson(Map<String, dynamic> json) =>
@@ -297,6 +309,10 @@ class LeaderboardEntry {
         deviceId: json['deviceId'] as String? ?? '',
         isPro: json['isPro'] as bool? ?? false,
         proSignature: json['proSignature'] as String? ?? '',
+        consecutivePerfectFirstAttempt:
+            (json['consecutivePerfectFirstAttempt'] as num?)?.toInt() ?? 0,
+        bestPerfectFirstAttemptStreak:
+            (json['bestPerfectFirstAttemptStreak'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -422,7 +438,7 @@ class UnitTestModel {
     required this.title,
     required this.description,
     this.accessCode = '1234',
-    this.durationMinutes = 20,
+    this.durationMinutes = 15,
     List<String>? unlockedForStudents,
     required this.grammarQuestions,
     required this.vocabularyQuestions,
@@ -455,8 +471,11 @@ class UnitTestModel {
         title: json['title'] as String? ?? 'Unit Test',
         description: json['description'] as String? ?? '',
         accessCode: json['accessCode'] as String? ?? '1234',
-        durationMinutes:
-            ((json['durationMinutes'] as num?)?.toInt() ?? 20).clamp(5, 29),
+        durationMinutes: () {
+          final raw = (json['durationMinutes'] as num?)?.toInt();
+          if (raw == null || raw == 20) return 15;
+          return raw.clamp(5, 29);
+        }(),
         unlockedForStudents: (json['unlockedForStudents'] as List<dynamic>?)
                 ?.map((e) => e.toString())
                 .toList() ??

@@ -126,96 +126,569 @@ const List<MilestoneBadgeDefinition> kMilestoneBadgeDefinitions = [
     id: 'first_step',
     title: 'First Step',
     emoji: '🌱',
-    description: 'Complete your first English activity, game, or daily check-in!',
+    description: 'Finish 1 activity',
     color: Color(0xFF16A34A),
   ),
   MilestoneBadgeDefinition(
     id: 'streak_3',
-    title: '3-Day Fire Streak',
+    title: '3-Day Streak',
     emoji: '🔥',
-    description: 'Practice English for 3 consecutive days in a row!',
+    description: 'Study 3 days in a row',
     color: Color(0xFFEA580C),
   ),
   MilestoneBadgeDefinition(
     id: 'streak_7',
-    title: '7-Day Super Scholar',
+    title: '7-Day Scholar',
     emoji: '⚡',
-    description: 'Maintain an awesome 7-day study streak!',
+    description: 'Study 7 days in a row',
     color: Color(0xFFD97706),
   ),
   MilestoneBadgeDefinition(
     id: 'pts_250',
-    title: '250-Point Rising Star',
+    title: 'Rising Star',
     emoji: '⭐',
-    description: 'Earn 250+ total points across lessons, games, and tests!',
+    description: 'Reach 250 pts',
     color: Color(0xFFEAB308),
   ),
   MilestoneBadgeDefinition(
     id: 'pts_500',
-    title: '500-Point Bronze Medal',
+    title: 'Bronze Medal',
     emoji: '🥉',
-    description: 'Reach 500+ total points on the class leaderboard!',
+    description: 'Reach 500 pts',
     color: Color(0xFF2563EB),
   ),
   MilestoneBadgeDefinition(
     id: 'pts_1000',
-    title: '1,000-Point Gold Champion',
+    title: 'Gold Champion',
     emoji: '👑',
-    description: 'Master the units and reach 1,000+ total points!',
+    description: 'Reach 1,000 pts',
     color: Color(0xFF7C3AED),
   ),
   MilestoneBadgeDefinition(
     id: 'quiz_ace',
-    title: 'Unit Test & Quiz Ace',
+    title: 'Quiz Ace',
     emoji: '🎯',
-    description: 'Score 80% or higher on a Unit Test or vocabulary quiz!',
+    description: 'Score 80%+ on a quiz',
     color: Color(0xFFDB2777),
   ),
   MilestoneBadgeDefinition(
     id: 'blitz_master',
-    title: 'Word Blitz Master',
+    title: 'Word Blitz',
     emoji: '🚀',
-    description: 'Complete a 60-Second Word Blitz speed round!',
+    description: 'Finish 1 Word Blitz',
     color: Color(0xFF0D9488),
   ),
   MilestoneBadgeDefinition(
     id: 'homework_hero',
-    title: 'Homework Hero',
+    title: 'Homework Star',
     emoji: '📝',
-    description: 'Complete and submit 3+ assigned homework tasks!',
+    description: 'Submit 3 homeworks',
     color: Color(0xFF4F46E5),
   ),
   MilestoneBadgeDefinition(
     id: 'star_collector',
     title: 'Star Collector',
     emoji: '🌟',
-    description: 'Collect 50+ Gold Stars from English games and lessons!',
+    description: 'Collect 50 Stars',
     color: Color(0xFFF59E0B),
   ),
   MilestoneBadgeDefinition(
     id: 'diamond_hunter',
     title: 'Diamond Scholar',
     emoji: '💎',
-    description: 'Earn 3+ Diamonds by getting perfect first-attempt scores!',
+    description: 'Earn 3 Diamonds',
     color: Color(0xFF0284C7),
   ),
   MilestoneBadgeDefinition(
     id: 'grand_legend',
     title: 'Grade 11 Legend',
     emoji: '🏆',
-    description: 'Reach 2,500+ total points to earn the ultimate Legend badge!',
+    description: 'Reach 2,500 pts',
     color: Color(0xFFB45309),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'perfect_streak_5',
+    title: 'Flawless 5×',
+    emoji: '🎯',
+    description: '5× 1st-try 100% streak',
+    color: Color(0xFF0EA5E9),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'perfect_streak_10',
+    title: 'Flawless 10×',
+    emoji: '🪽',
+    description: '10× 1st-try 100% streak',
+    color: Color(0xFFF59E0B),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'perfect_streak_15',
+    title: 'Flawless 15×',
+    emoji: '👑',
+    description: '15× 1st-try 100% streak',
+    color: Color(0xFFEF4444),
   ),
 ];
 
+/// Returns 1 (5×), 2 (10×), or 3 (15×) for evolving first-attempt perfection badges, else 0.
+int perfectStreakTierForBadgeId(String badgeId) {
+  switch (badgeId.trim()) {
+    case 'perfect_streak_5':
+      return 1;
+    case 'perfect_streak_10':
+      return 2;
+    case 'perfect_streak_15':
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+/// Live 60fps animated evolving crest badge (like an animated Apex Legends streak badge!).
+/// All three tiers (5, 10, 15) share the same Diamond Crest silhouette and escalate visually:
+/// - Tier 1 (5): Cyan crystal shield + flying energy arrow strike + metallic sheen
+/// - Tier 2 (10): Same crest + twin animated golden wings + dual cross-arrows + glowing "10"
+/// - Tier 3 (15): Same crest + royal crown spikes + rotating crimson-gold halo + fiery "15"
+class EvolvingPerfectStreakBadgeWidget extends StatefulWidget {
+  final int tier; // 1 = 5x, 2 = 10x, 3 = 15x
+  final double size;
+  final bool locked;
+
+  const EvolvingPerfectStreakBadgeWidget({
+    super.key,
+    required this.tier,
+    this.size = 64,
+    this.locked = false,
+  });
+
+  @override
+  State<EvolvingPerfectStreakBadgeWidget> createState() =>
+      _EvolvingPerfectStreakBadgeWidgetState();
+}
+
+class _EvolvingPerfectStreakBadgeWidgetState
+    extends State<EvolvingPerfectStreakBadgeWidget>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: Duration(
+        milliseconds: widget.tier >= 3 ? 2100 : (widget.tier == 2 ? 2500 : 2800),
+      ),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final streakNum = widget.tier >= 3 ? '15' : (widget.tier == 2 ? '10' : '5');
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, _) {
+          return CustomPaint(
+            painter: _EvolvingStreakBadgePainter(
+              tier: widget.tier,
+              t: widget.locked ? 0.0 : _ctrl.value,
+              locked: widget.locked,
+            ),
+            child: Center(
+              child: Text(
+                streakNum,
+                style: TextStyle(
+                  fontSize: widget.size * 0.31,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.white,
+                  letterSpacing: -0.5,
+                  shadows: [
+                    Shadow(
+                      color: widget.tier >= 3
+                          ? const Color(0xFFEF4444)
+                          : (widget.tier == 2
+                              ? const Color(0xFFF59E0B)
+                              : const Color(0xFF38BDF8)),
+                      blurRadius: 8,
+                    ),
+                    const Shadow(
+                      color: Colors.black,
+                      offset: Offset(0, 1.5),
+                      blurRadius: 3,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _EvolvingStreakBadgePainter extends CustomPainter {
+  final int tier;
+  final double t;
+  final bool locked;
+
+  const _EvolvingStreakBadgePainter({
+    required this.tier,
+    required this.t,
+    required this.locked,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width * 0.34;
+    // Full vibrant color even when locked — locked simply stays STATIC (not moving)!
+    final primary = tier >= 3
+        ? const Color(0xFFEF4444)
+        : (tier == 2 ? const Color(0xFFF59E0B) : const Color(0xFF38BDF8));
+    final secondary = tier >= 3
+        ? const Color(0xFFFACC15)
+        : (tier == 2 ? const Color(0xFFFDE047) : const Color(0xFFBAE6FD));
+
+    // 1. Tier 3 (15×): Rotating Mythic Halo Ring + Fiery Aura (static ring when locked)
+    if (tier >= 3) {
+      final auraPaint = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFFEF4444).withValues(
+              alpha: locked ? 0.34 : (0.45 + 0.15 * sin(t * 2 * pi)),
+            ),
+            const Color(0xFFF59E0B).withValues(alpha: 0.14),
+            Colors.transparent,
+          ],
+        ).createShader(Rect.fromCircle(center: c, radius: size.width * 0.50));
+      canvas.drawCircle(c, size.width * 0.50, auraPaint);
+
+      final haloPaint = Paint()
+        ..color = secondary.withValues(alpha: locked ? 0.65 : 0.85)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.width * 0.032
+        ..strokeCap = StrokeCap.round;
+      final haloRect = Rect.fromCircle(center: c, radius: size.width * 0.44);
+      final spin = locked ? 0.4 : t * 2 * pi;
+      canvas.drawArc(haloRect, spin, pi * 0.55, false, haloPaint);
+      canvas.drawArc(haloRect, spin + pi, pi * 0.55, false, haloPaint);
+    }
+
+    // 2. Tier 2 (10×) & Tier 3 (15×): Golden Wings Flanking the Crest (pulsing when unlocked, static when locked!)
+    if (tier >= 2) {
+      final flap = locked ? 1.0 : (1.0 + 0.08 * sin(t * 2 * pi));
+      final wingPaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [secondary, primary],
+        ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
+        ..style = PaintingStyle.fill;
+
+      for (final dir in [-1.0, 1.0]) {
+        final wing = Path()
+          ..moveTo(c.dx + dir * r * 0.65, c.dy - r * 0.15)
+          ..lineTo(c.dx + dir * r * 1.42 * flap, c.dy - r * 0.72 * flap)
+          ..lineTo(c.dx + dir * r * 1.24 * flap, c.dy + r * 0.05)
+          ..lineTo(c.dx + dir * r * 1.32 * flap, c.dy + r * 0.32)
+          ..lineTo(c.dx + dir * r * 0.58, c.dy + r * 0.48)
+          ..close();
+        canvas.drawPath(wing, wingPaint);
+      }
+    }
+
+    // 3. Tier 3 (15×): Royal Golden Crown Spikes Atop the Crest!
+    if (tier >= 3) {
+      final crown = Path()
+        ..moveTo(c.dx - r * 0.56, c.dy - r * 0.80)
+        ..lineTo(c.dx - r * 0.42, c.dy - r * 1.32)
+        ..lineTo(c.dx - r * 0.16, c.dy - r * 0.98)
+        ..lineTo(c.dx, c.dy - r * 1.44)
+        ..lineTo(c.dx + r * 0.16, c.dy - r * 0.98)
+        ..lineTo(c.dx + r * 0.42, c.dy - r * 1.32)
+        ..lineTo(c.dx + r * 0.56, c.dy - r * 0.80)
+        ..close();
+      final crownPaint = Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFEF08A), Color(0xFFF59E0B)],
+        ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+      canvas.drawPath(crown, crownPaint);
+    }
+
+    // 4. Shared Core Diamond Shield Silhouette (Full Color in Both Unlocked & Locked!)
+    final shield = Path()
+      ..moveTo(c.dx, c.dy - r * 1.05)
+      ..lineTo(c.dx + r * 0.95, c.dy - r * 0.25)
+      ..lineTo(c.dx + r * 0.65, c.dy + r * 0.78)
+      ..lineTo(c.dx, c.dy + r * 1.12)
+      ..lineTo(c.dx - r * 0.65, c.dy + r * 0.78)
+      ..lineTo(c.dx - r * 0.95, c.dy - r * 0.25)
+      ..close();
+
+    final fillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          primary.withValues(alpha: 0.48),
+          const Color(0xFF0F172A),
+          primary.withValues(alpha: 0.26),
+        ],
+      ).createShader(Rect.fromCircle(center: c, radius: r * 1.2));
+    canvas.drawPath(shield, fillPaint);
+
+    final borderPaint = Paint()
+      ..color = secondary
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * (tier >= 3 ? 0.048 : (tier == 2 ? 0.042 : 0.036));
+    canvas.drawPath(shield, borderPaint);
+
+    if (locked) return;
+
+    // 5. Flying Energy Arrow(s) Coming In From Off-Edge + Impact Shockwave Pulse!
+    // Arrow enters cleanly during t in [0.0..0.42], flashes impact at [0.42..0.68], sweeps shimmer [0.68..1.0]
+    final arrowPhase = (t / 0.44).clamp(0.0, 1.0);
+    final impactPhase = ((t - 0.42) / 0.34).clamp(0.0, 1.0);
+
+    void drawIncomingArrow(Offset start, Offset tipTarget, Color color) {
+      final tip = Offset.lerp(start, tipTarget, Curves.easeOutCubic.transform(arrowPhase))!;
+      final tail = Offset.lerp(start, tip, 0.45)!;
+      final shaftPaint = Paint()
+        ..color = color.withValues(alpha: 1.0 - impactPhase * 0.65)
+        ..strokeWidth = size.width * 0.045
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(tail, tip, shaftPaint);
+      // Glowing arrow tip spark
+      final tipPaint = Paint()
+        ..color = Colors.white.withValues(alpha: (1.0 - impactPhase * 0.8).clamp(0.0, 1.0));
+      canvas.drawCircle(tip, size.width * 0.055, tipPaint);
+    }
+
+    // Tier 1 (5×): 1 crisp cyan arrow streaking from top-left into the crest
+    drawIncomingArrow(
+      Offset(size.width * 0.04, size.height * 0.06),
+      Offset(c.dx - r * 0.32, c.dy - r * 0.28),
+      secondary,
+    );
+    // Tier 2 (10×) & Tier 3 (15×): Second arrow cross-strikes from top-right!
+    if (tier >= 2) {
+      drawIncomingArrow(
+        Offset(size.width * 0.96, size.height * 0.06),
+        Offset(c.dx + r * 0.32, c.dy - r * 0.28),
+        primary,
+      );
+    }
+
+    // Impact shockwave ring + sparks right as the arrow strikes!
+    if (impactPhase > 0.0 && impactPhase < 1.0) {
+      final ringPaint = Paint()
+        ..color = secondary.withValues(alpha: (1.0 - impactPhase) * 0.85)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.width * 0.032;
+      canvas.drawCircle(c, r * (0.45 + impactPhase * 0.95), ringPaint);
+
+      final sparkPaint = Paint()
+        ..color = Colors.white.withValues(alpha: (1.0 - impactPhase) * 0.95);
+      final sparkCount = tier >= 3 ? 8 : (tier == 2 ? 6 : 4);
+      for (int i = 0; i < sparkCount; i++) {
+        final angle = (2 * pi * i / sparkCount) + t * 2.0;
+        final dist = r * (0.55 + impactPhase * 0.72);
+        canvas.drawCircle(
+          Offset(c.dx + cos(angle) * dist, c.dy + sin(angle) * dist),
+          size.width * 0.026,
+          sparkPaint,
+        );
+      }
+    }
+
+    // 6. Diagonal Metallic Sheen Sweeping Across Shield
+    canvas.save();
+    canvas.clipPath(shield);
+    final sheenX = -size.width * 0.5 + t * size.width * 2.0;
+    final sheenPaint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.transparent,
+          Colors.white.withValues(alpha: 0.32),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromLTWH(sheenX, 0, size.width * 0.35, size.height));
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), sheenPaint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _EvolvingStreakBadgePainter oldDelegate) =>
+      oldDelegate.t != t ||
+      oldDelegate.tier != tier ||
+      oldDelegate.locked != locked;
+}
+
+/// Renders ANY badge in full vibrant color:
+/// - Unlocked: smooth 60fps living animation (floating glow, pulse & shimmer — or arrow-impact crest for 5x/10x/15x!)
+/// - Locked: full color, completely STATIC (not moving), with a tiny corner padlock.
+class AnimatedBadgeEmblemWidget extends StatefulWidget {
+  final MilestoneBadgeDefinition badge;
+  final bool unlocked;
+  final double size;
+
+  const AnimatedBadgeEmblemWidget({
+    super.key,
+    required this.badge,
+    required this.unlocked,
+    this.size = 58,
+  });
+
+  @override
+  State<AnimatedBadgeEmblemWidget> createState() =>
+      _AnimatedBadgeEmblemWidgetState();
+}
+
+class _AnimatedBadgeEmblemWidgetState extends State<AnimatedBadgeEmblemWidget>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
+    if (widget.unlocked) _ctrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant AnimatedBadgeEmblemWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.unlocked && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.unlocked && _ctrl.isAnimating) {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final streakTier = perfectStreakTierForBadgeId(widget.badge.id);
+    final Widget core = streakTier > 0
+        ? EvolvingPerfectStreakBadgeWidget(
+            tier: streakTier,
+            size: widget.size,
+            locked: !widget.unlocked,
+          )
+        : AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, child) {
+              final v = widget.unlocked ? _ctrl.value : 0.0;
+              final dy = widget.unlocked ? sin(v * 2 * pi) * 2.5 : 0.0;
+              final scale = widget.unlocked ? 1.0 + 0.05 * sin(v * 2 * pi) : 1.0;
+              return Transform.translate(
+                offset: Offset(0, dy),
+                child: Transform.scale(
+                  scale: scale,
+                  child: Container(
+                    width: widget.size,
+                    height: widget.size,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          widget.badge.color.withValues(alpha: 0.32),
+                          const Color(0xFF0F172A),
+                        ],
+                      ),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: widget.badge.color,
+                        width: 2.2,
+                      ),
+                      boxShadow: widget.unlocked
+                          ? [
+                              BoxShadow(
+                                color: widget.badge.color.withValues(
+                                  alpha: 0.35 + 0.20 * sin(v * 2 * pi),
+                                ),
+                                blurRadius: 12,
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Text(
+                      widget.badge.emoji,
+                      style: TextStyle(fontSize: widget.size * 0.48),
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          core,
+          if (!widget.unlocked)
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.8),
+                    width: 1.2,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.lock_rounded,
+                  size: 11,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 // ============================================================================
-// 3. MILESTONE BADGES & DIGITAL STICKERS COLLECTION DIALOG
+// 3. MILESTONE BADGES & DIGITAL STICKERS COLLECTION DIALOG (3-IN-A-ROW GALLERY)
 // ============================================================================
 class MilestoneBadgesAndStickersDialog extends StatelessWidget {
   final String studentName;
   final int streakDays;
   final int totalPoints;
   final List<String> unlockedBadges;
+  final int? equipSlotNumber;
+  final List<String> equippedBadgeIds;
+  final ValueChanged<String>? onEquipBadge;
 
   const MilestoneBadgesAndStickersDialog({
     super.key,
@@ -223,6 +696,9 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
     this.streakDays = 0,
     this.totalPoints = 0,
     this.unlockedBadges = const [],
+    this.equipSlotNumber,
+    this.equippedBadgeIds = const [],
+    this.onEquipBadge,
   });
 
   @override
@@ -351,128 +827,111 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                       ),
                     ),
                     SliverGrid(
-                      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 380,
-                        mainAxisExtent: badgeMainAxisExtent,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        childAspectRatio: 0.76,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (ctx, i) {
                           final badge = kMilestoneBadgeDefinitions[i];
                           final isUnlocked = unlockedSet.contains(badge.id);
-                          return Container(
-                            padding: EdgeInsets.all(isNarrow ? 11 : 14),
-                            decoration: BoxDecoration(
-                              color: isUnlocked
-                                  ? badge.color.withValues(alpha: 0.10)
-                                  : const Color(0xFFF8FAFC),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: isUnlocked
-                                    ? badge.color
-                                    : Colors.grey.shade300,
-                                width: isUnlocked ? 2.2 : 1.2,
+                          final isEquipped =
+                              equippedBadgeIds.contains(badge.id);
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: (equipSlotNumber != null &&
+                                    onEquipBadge != null)
+                                ? () {
+                                    if (!isUnlocked) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Locked: ${badge.description}',
+                                          ),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                      return;
+                                    }
+                                    onEquipBadge!(badge.id);
+                                    Navigator.of(context).pop();
+                                  }
+                                : null,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
                               ),
-                              boxShadow: isUnlocked
-                                  ? [
-                                      BoxShadow(
-                                        color: badge.color
-                                            .withValues(alpha: 0.15),
-                                        blurRadius: 8,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Container(
-                                  width: isNarrow ? 48 : 56,
-                                  height: isNarrow ? 48 : 56,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: isUnlocked
-                                        ? badge.color.withValues(alpha: 0.18)
-                                        : Colors.grey.shade200,
-                                    shape: BoxShape.circle,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: isUnlocked
+                                      ? [
+                                          badge.color.withValues(alpha: 0.22),
+                                          const Color(0xFF0F172A),
+                                        ]
+                                      : [
+                                          badge.color.withValues(alpha: 0.10),
+                                          const Color(0xFF1E293B),
+                                        ],
+                                ),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: isEquipped
+                                      ? const Color(0xFFFACC15)
+                                      : (isUnlocked
+                                          ? badge.color
+                                          : badge.color
+                                              .withValues(alpha: 0.42)),
+                                  width: isEquipped ? 2.4 : 1.4,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  AnimatedBadgeEmblemWidget(
+                                    badge: badge,
+                                    unlocked: isUnlocked,
+                                    size: isNarrow ? 50 : 58,
                                   ),
-                                  child: Text(
-                                    isUnlocked ? badge.emoji : '🔒',
-                                    style: TextStyle(
-                                      fontSize: isNarrow ? 24 : 28,
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    badge.title,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 11.5,
+                                      color: Colors.white,
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      SizedBox(
-                                        width: double.infinity,
-                                        child: Wrap(
-                                          spacing: 6,
-                                          runSpacing: 4,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: [
-                                            Text(
-                                              badge.title,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 14,
-                                                color: isUnlocked
-                                                    ? const Color(0xFF0F172A)
-                                                    : Colors.grey.shade600,
-                                              ),
-                                            ),
-                                            if (isUnlocked)
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 6,
-                                                  vertical: 2,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: badge.color,
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                                child: const Text(
-                                                  'EARNED',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 9,
-                                                    fontWeight: FontWeight.w900,
-                                                  ),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                      Text(
-                                        badge.description,
-                                        maxLines: 3,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          height: 1.25,
-                                          color: isUnlocked
-                                              ? const Color(0xFF334155)
-                                              : Colors.grey.shade500,
-                                        ),
-                                      ),
-                                    ],
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    isEquipped
+                                        ? '✓ EQUIPPED'
+                                        : badge.description,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: isEquipped
+                                          ? FontWeight.w900
+                                          : FontWeight.w600,
+                                      height: 1.15,
+                                      color: isEquipped
+                                          ? const Color(0xFFFDE047)
+                                          : const Color(0xFFCBD5E1),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           );
                         },

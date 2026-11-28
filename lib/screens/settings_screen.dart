@@ -29,6 +29,8 @@ class SettingsScreen extends StatefulWidget {
 
   final VoidCallback onSwitchStudentProfile;
   final ValueChanged<BuildContext>? onSwitchStudentProfileWithContext;
+  final Future<bool> Function()? onVerifyTeacherCodeForProfile;
+  final VoidCallback? onAddNewStudentProfile;
   final VoidCallback onLinkGmailProfile;
   final ValueChanged<BuildContext>? onLinkGmailProfileWithContext;
   final Future<StudentProfileScreenSummary?> Function(
@@ -51,6 +53,8 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onClearCustomWallpaper;
   final VoidCallback onViewAboutDetails;
   final ValueChanged<BuildContext>? onViewAboutDetailsWithContext;
+  final String appVersionLabel;
+  final String yearCreatedLabel;
   final bool isProUnlocked;
   final Future<bool> Function()? onUpgradeToPro;
   final Future<void> Function({
@@ -80,6 +84,8 @@ class SettingsScreen extends StatefulWidget {
     required this.aboutPhotoPath,
     required this.onSwitchStudentProfile,
     this.onSwitchStudentProfileWithContext,
+    this.onVerifyTeacherCodeForProfile,
+    this.onAddNewStudentProfile,
     required this.onLinkGmailProfile,
     this.onLinkGmailProfileWithContext,
     this.onOpenStudentProfileScreen,
@@ -100,6 +106,8 @@ class SettingsScreen extends StatefulWidget {
     required this.onClearCustomWallpaper,
     required this.onViewAboutDetails,
     this.onViewAboutDetailsWithContext,
+    this.appVersionLabel = 'v2.0.0',
+    this.yearCreatedLabel = '2026',
     this.isProUnlocked = true,
     this.onUpgradeToPro,
     this.onSubmitStudentFeedback,
@@ -122,6 +130,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late int _bgColorIndex;
   late String _customBgImagePath;
   bool _savingTeacherPass = false;
+  bool _verifyingTeacherCode = false;
 
   @override
   void initState() {
@@ -158,6 +167,74 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _studentNameCtrl.dispose();
     _teacherPassCtrl.dispose();
     super.dispose();
+  }
+
+  Future<bool> _verifyTeacherCodeIfNeeded() async {
+    if (!widget.isStudentOnlyDevice) return true;
+    if (_verifyingTeacherCode) return false;
+    _verifyingTeacherCode = true;
+    try {
+      return await (widget.onVerifyTeacherCodeForProfile?.call() ??
+          Future<bool>.value(false));
+    } finally {
+      _verifyingTeacherCode = false;
+    }
+  }
+
+  Future<void> _handleSwitchStudentProfile(BuildContext tileContext) async {
+    if (widget.isStudentOnlyDevice) {
+      final verified = await _verifyTeacherCodeIfNeeded();
+      if (!verified || !mounted || !tileContext.mounted) return;
+    }
+    if (widget.onSwitchStudentProfileWithContext != null) {
+      widget.onSwitchStudentProfileWithContext!(tileContext);
+    } else {
+      widget.onSwitchStudentProfile();
+    }
+  }
+
+  Future<void> _handleAddNewStudentProfile(BuildContext tileContext) async {
+    if (widget.isStudentOnlyDevice) {
+      final verified = await _verifyTeacherCodeIfNeeded();
+      if (!verified || !mounted || !tileContext.mounted) return;
+    }
+    final onAddNewProfile = widget.onAddNewStudentProfile;
+    if (onAddNewProfile == null) return;
+    final navigator = Navigator.of(tileContext);
+    if (navigator.canPop()) {
+      navigator.pop();
+    }
+    onAddNewProfile();
+  }
+
+  Widget _buildAboutMetaChip({
+    required AppVisualTheme activeTheme,
+    required IconData icon,
+    required String text,
+  }) {
+    final accentColor = activeTheme == AppVisualTheme.khmer
+        ? const Color(0xFF92400E)
+        : const Color(0xFF4338CA);
+    final textColor = activeTheme == AppVisualTheme.khmer
+        ? const Color(0xFF451A03)
+        : const Color(0xFF334155);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 15, color: accentColor),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: textColor,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildSectionHeader({
@@ -583,6 +660,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 const Color(0xFF6366F1).withValues(alpha: 0.30),
                             margin: const EdgeInsets.only(bottom: 10),
                             child: ListTile(
+                              key: const ValueKey(
+                                'settings_switch_profile_tile',
+                              ),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 14,
                                 vertical: 4,
@@ -602,22 +682,108 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   color: primaryTextColor,
                                 ),
                               ),
-                              trailing: Icon(
-                                Icons.chevron_right_rounded,
-                                color: activeTheme == AppVisualTheme.khmer
-                                    ? const Color(0xFF92400E)
-                                    : Colors.indigo,
+                              subtitle: widget.isStudentOnlyDevice
+                                  ? Text(
+                                      'Locked to 1 student profile (Teacher code required)',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color:
+                                            activeTheme == AppVisualTheme.khmer
+                                                ? const Color(0xFF92400E)
+                                                : const Color(0xFF475569),
+                                      ),
+                                    )
+                                  : null,
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.isStudentOnlyDevice) ...[
+                                    Icon(
+                                      Icons.lock_outline_rounded,
+                                      size: 16,
+                                      color: activeTheme == AppVisualTheme.khmer
+                                          ? const Color(0xFF92400E)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: activeTheme == AppVisualTheme.khmer
+                                        ? const Color(0xFF92400E)
+                                        : Colors.indigo,
+                                  ),
+                                ],
                               ),
-                              onTap: () {
-                                if (widget.onSwitchStudentProfileWithContext !=
-                                    null) {
-                                  widget.onSwitchStudentProfileWithContext!(
-                                    context,
-                                  );
-                                } else {
-                                  widget.onSwitchStudentProfile();
-                                }
-                              },
+                              onTap: () => _handleSwitchStudentProfile(context),
+                            ),
+                          ),
+                          _buildActionTileCard(
+                            activeTheme: activeTheme,
+                            classicBg: const Color(0xFFECFDF5),
+                            classicBorder: Colors.green.shade200,
+                            glassBorder:
+                                const Color(0xFF10B981).withValues(alpha: 0.30),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            child: ListTile(
+                              key: const ValueKey(
+                                'settings_add_new_profile_tile',
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 4,
+                              ),
+                              leading: CircleAvatar(
+                                backgroundColor: Colors.green.shade100,
+                                child: Icon(
+                                  Icons.person_add_alt_1_rounded,
+                                  color: Colors.green.shade800,
+                                ),
+                              ),
+                              title: Text(
+                                'Add New Profile',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 14,
+                                  color: primaryTextColor,
+                                ),
+                              ),
+                              subtitle: widget.isStudentOnlyDevice
+                                  ? Text(
+                                      'Teacher code required',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color:
+                                            activeTheme == AppVisualTheme.khmer
+                                                ? const Color(0xFF92400E)
+                                                : const Color(0xFF475569),
+                                      ),
+                                    )
+                                  : null,
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.isStudentOnlyDevice) ...[
+                                    Icon(
+                                      Icons.lock_outline_rounded,
+                                      size: 16,
+                                      color: activeTheme == AppVisualTheme.khmer
+                                          ? const Color(0xFF92400E)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: activeTheme == AppVisualTheme.khmer
+                                        ? const Color(0xFF92400E)
+                                        : Colors.green.shade700,
+                                  ),
+                                ],
+                              ),
+                              onTap: () => _handleAddNewStudentProfile(context),
                             ),
                           ),
                           _buildActionTileCard(
@@ -1190,6 +1356,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   widget.onViewAboutDetails();
                                 }
                               },
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const ValueKey('settings_about_metadata'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: activeTheme == AppVisualTheme.khmer
+                                  ? const Color(0xFFFFFBEB)
+                                  : activeTheme == AppVisualTheme.liquidGlass
+                                      ? const Color(0xCCF8FAFC)
+                                      : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(
+                                activeTheme == AppVisualTheme.classic ? 10 : 14,
+                              ),
+                              border: Border.all(
+                                color: activeTheme == AppVisualTheme.khmer
+                                    ? const Color(0xFFE5C158)
+                                    : activeTheme == AppVisualTheme.liquidGlass
+                                        ? const Color(0xFF6366F1)
+                                            .withValues(alpha: 0.18)
+                                        : const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            child: Wrap(
+                              spacing: 14,
+                              runSpacing: 6,
+                              children: [
+                                _buildAboutMetaChip(
+                                  activeTheme: activeTheme,
+                                  icon: Icons.verified_outlined,
+                                  text:
+                                      'App Version: ${widget.appVersionLabel}',
+                                ),
+                                _buildAboutMetaChip(
+                                  activeTheme: activeTheme,
+                                  icon: Icons.calendar_today_rounded,
+                                  text:
+                                      'Year Created: ${widget.yearCreatedLabel}',
+                                ),
+                              ],
                             ),
                           ),
                         ],

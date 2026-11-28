@@ -54,9 +54,9 @@ const Map<int, List<UnitVideoChallengeSpec>> kDefaultUnitVideoChallenges = {
     UnitVideoChallengeSpec(
       id: 'yt_video_challenge_unit1',
       parentUnitNumber: 1,
-      title: 'Tim English Grade 11 (Unit 1A)',
+      title: 'Tim (Unit 1A)',
       youtubeUrl: 'https://www.youtube.com/watch?v=0Zze5dCHxHo',
-      thumbnailUrl: 'https://i.ytimg.com/vi/0Zze5dCHxHo/hqdefault.jpg',
+      thumbnailUrl: 'https://i.ytimg.com/vi/0Zze5dCHxHo/maxresdefault.jpg',
       fallbackAssetPath: 'assets/starter_images/unit1a_cover.jpg',
       maxPoints: 20,
       bonusStars: 5,
@@ -156,7 +156,7 @@ const Map<int, List<UnitVideoChallengeSpec>> kDefaultUnitVideoChallenges = {
     UnitVideoChallengeSpec(
       id: 'yt_video_challenge_unit1_channy',
       parentUnitNumber: 1,
-      title: 'Channy English Grade 11 (Unit 1A)',
+      title: 'Channy (Unit 1A)',
       youtubeUrl: '',
       thumbnailUrl: '',
       fallbackAssetPath: 'assets/starter_images/unit1b_cover.jpg',
@@ -432,6 +432,200 @@ class UnitVideoChallengeBanner extends StatelessWidget {
     required this.onPlay,
   });
 
+  Widget _buildHdThumbnail(UnitVideoChallengeSpec spec) {
+    Widget assetFallback() => Image.asset(
+          spec.fallbackAssetPath,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+          errorBuilder: (_, __, ___) => Container(
+            color: const Color(0xFF1E293B),
+          ),
+        );
+    if (spec.thumbnailUrl.isEmpty) return assetFallback();
+    final sdFallbackUrl = spec.thumbnailUrl.contains('maxresdefault.jpg')
+        ? spec.thumbnailUrl.replaceFirst('maxresdefault.jpg', 'sddefault.jpg')
+        : '';
+    return Image.network(
+      spec.thumbnailUrl,
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.high,
+      errorBuilder: (_, __, ___) {
+        if (sdFallbackUrl.isNotEmpty) {
+          return Image.network(
+            sdFallbackUrl,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
+            errorBuilder: (_, __, ___) => assetFallback(),
+          );
+        }
+        return assetFallback();
+      },
+    );
+  }
+
+  void _showVideo3DTouchPopup(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 400),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF0F172A), Color(0xFF1E1B4B)],
+            ),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+              color: const Color(0xFFFDE047).withValues(alpha: 0.8),
+              width: 1.8,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.45),
+                blurRadius: 28,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildHdThumbnail(spec),
+                    Positioned(
+                      left: 10,
+                      top: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDC2626),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'VIDEO GAME • ${spec.questions.length} QUESTIONS',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: IconButton.filledTonal(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withValues(alpha: 0.58),
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      spec.title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFDE047),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '🏆 +${spec.maxPoints} PTS • +${spec.bonusStars} ⭐',
+                            style: const TextStyle(
+                              color: Color(0xFF0F172A),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: completedBefore
+                                ? const Color(0xFF16A34A)
+                                : Colors.white.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            completedBefore ? '✓ Completed' : 'Not Played Yet',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFFACC15),
+                          foregroundColor: const Color(0xFF0F172A),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text(
+                          'Open Video & Play',
+                          style: TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          onPlay();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isCompact = MediaQuery.sizeOf(context).width < 420;
@@ -441,6 +635,7 @@ class UnitVideoChallengeBanner extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onPlay,
+        onLongPress: () => _showVideo3DTouchPopup(context),
         borderRadius: BorderRadius.circular(24),
         child: Container(
           decoration: BoxDecoration(
@@ -471,22 +666,7 @@ class UnitVideoChallengeBanner extends StatelessWidget {
               Positioned.fill(
                 child: Opacity(
                   opacity: 0.24,
-                  child: spec.thumbnailUrl.isNotEmpty
-                      ? Image.network(
-                          spec.thumbnailUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Image.asset(
-                            spec.fallbackAssetPath,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const SizedBox.shrink(),
-                          ),
-                        )
-                      : Image.asset(
-                          spec.fallbackAssetPath,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                        ),
+                  child: _buildHdThumbnail(spec),
                 ),
               ),
               Positioned.fill(
@@ -509,140 +689,122 @@ class UnitVideoChallengeBanner extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFDC2626),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.play_circle_fill_rounded,
-                                  color: Colors.white, size: 14),
-                              SizedBox(width: 5),
-                              Text(
-                                'VIDEO GAME • 10 QUESTIONS',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 10.5,
-                                  letterSpacing: 0.6,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFDE047),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            completedBefore
-                                ? '✓ COMPLETED • +${spec.maxPoints} PTS'
-                                : '🏆 BIG REWARD: +${spec.maxPoints} PTS • +${spec.bonusStars} ⭐',
-                            style: const TextStyle(
-                              color: Color(0xFF0F172A),
-                              fontWeight: FontWeight.w900,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
+                    // Top Row: Left column (VIDEO GAME badge + BIG REWARD pill) | Right column (Bigger "Tim (Unit 1A)" / "Channy (Unit 1A)" right on top of the 16:9 HD Thumbnail!)
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                spec.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: isCompact ? 17.5 : 20,
-                                  height: 1.18,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFDC2626),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.play_circle_fill_rounded,
+                                        color: Colors.white, size: 14),
+                                    SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        'VIDEO GAME • 10 QUESTIONS',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 10.5,
+                                          letterSpacing: 0.6,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Watch first, then play below! Finish ${spec.questions.length} easy questions to win +${spec.maxPoints} pts & +${spec.bonusStars} ⭐.',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFFE2E8F0),
-                                  fontSize: 12.5,
-                                  height: 1.35,
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFDE047),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  completedBefore
+                                      ? '✓ COMPLETED • +${spec.maxPoints} PTS'
+                                      : '🏆 BIG REWARD: +${spec.maxPoints} PTS • +${spec.bonusStars} ⭐',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF0F172A),
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 10.5,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         ),
                         const SizedBox(width: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: SizedBox(
-                            width: isCompact ? 86 : 112,
-                            height: isCompact ? 62 : 76,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                spec.thumbnailUrl.isNotEmpty
-                                    ? Image.network(
-                                        spec.thumbnailUrl,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) =>
-                                            Image.asset(
-                                          spec.fallbackAssetPath,
-                                          fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) =>
-                                              Container(
-                                            color: const Color(0xFF1E293B),
-                                          ),
-                                        ),
-                                      )
-                                    : Image.asset(
-                                        spec.fallbackAssetPath,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Container(
-                                          color: const Color(0xFF1E293B),
-                                        ),
-                                      ),
-                                Center(
-                                  child: Container(
-                                    width: 34,
-                                    height: 34,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFDC2626)
-                                          .withValues(alpha: 0.92),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: Colors.white,
-                                      size: 22,
-                                    ),
+                        SizedBox(
+                          width: isCompact ? 132 : 164,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.center,
+                                child: Text(
+                                  spec.title,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: isCompact ? 19 : 22,
+                                    height: 1.1,
+                                    letterSpacing: 0.2,
                                   ),
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(height: 6),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(14),
+                                child: AspectRatio(
+                                  aspectRatio: 16 / 9,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      _buildHdThumbnail(spec),
+                                      Center(
+                                        child: Container(
+                                          width: 34,
+                                          height: 34,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFDC2626)
+                                                .withValues(alpha: 0.92),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.play_arrow_rounded,
+                                            color: Colors.white,
+                                            size: 22,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -859,8 +1021,8 @@ class _YouTubeVideoChallengeScreenState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SizedBox(
-                          height: 168,
+                        AspectRatio(
+                          aspectRatio: 16 / 9,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -868,17 +1030,39 @@ class _YouTubeVideoChallengeScreenState
                                   ? Image.network(
                                       spec.thumbnailUrl,
                                       fit: BoxFit.cover,
-                                      errorBuilder: (_, __, ___) => Image.asset(
-                                        spec.fallbackAssetPath,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Container(
-                                          color: const Color(0xFF1E293B),
-                                        ),
-                                      ),
+                                      filterQuality: FilterQuality.high,
+                                      errorBuilder: (_, __, ___) {
+                                        final sdUrl = spec.thumbnailUrl
+                                                .contains('maxresdefault.jpg')
+                                            ? spec.thumbnailUrl.replaceFirst(
+                                                'maxresdefault.jpg',
+                                                'sddefault.jpg',
+                                              )
+                                            : '';
+                                        if (sdUrl.isNotEmpty) {
+                                          return Image.network(
+                                            sdUrl,
+                                            fit: BoxFit.cover,
+                                            filterQuality: FilterQuality.high,
+                                            errorBuilder: (_, __, ___) =>
+                                                Image.asset(
+                                              spec.fallbackAssetPath,
+                                              fit: BoxFit.cover,
+                                              filterQuality: FilterQuality.high,
+                                            ),
+                                          );
+                                        }
+                                        return Image.asset(
+                                          spec.fallbackAssetPath,
+                                          fit: BoxFit.cover,
+                                          filterQuality: FilterQuality.high,
+                                        );
+                                      },
                                     )
                                   : Image.asset(
                                       spec.fallbackAssetPath,
                                       fit: BoxFit.cover,
+                                      filterQuality: FilterQuality.high,
                                       errorBuilder: (_, __, ___) => Container(
                                         color: const Color(0xFF1E293B),
                                       ),

@@ -20,6 +20,7 @@ import 'screens/early_exit_penalty_guard.dart';
 import 'screens/engagement_features_screen.dart';
 import 'screens/homework_screen.dart';
 import 'screens/monthly_test_screen.dart';
+import 'screens/pvp_speed_duel_screen.dart';
 import 'screens/reward_wheel_dialog.dart';
 import 'screens/settings_screen.dart';
 import 'screens/study_learning_hub_screen.dart';
@@ -1425,6 +1426,13 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   String _studentProfileAvatarBase64 = '';
   String _studentGmailPhotoUrl = '';
   String _studentAvatarEmoji = '';
+  String _studentHeroSkinId = '';
+  List<String> _equippedBadgeIds = [];
+  bool _highlightCarouselSoundEnabled = true;
+  final Map<String, StudentPresenceRecord> _onlineStudentsByKey = {};
+  bool _isAppInForeground = true;
+  int _lastPresenceHeartbeatMs = 0;
+  int _lastTeacherPresencePollMs = 0;
   int _bgColorIndex = 0;
   VoiceRecognitionMode _voiceMode = VoiceRecognitionMode.combined;
   String _aboutDescription =
@@ -1802,6 +1810,14 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       });
       _checkTeacherRewardMilestones();
     };
+    GoogleDriveSyncService.onTeacherReceivedStudentPresence = (presence) {
+      if (!mounted || _isStudentOnlyDevice) return;
+      final key = presence.studentName.trim().toLowerCase();
+      if (key.isEmpty) return;
+      setState(() {
+        _onlineStudentsByKey[key] = presence;
+      });
+    };
     _loadData();
     if (widget.enableBackgroundNetwork) {
       _notificationTimer = Timer.periodic(
@@ -1813,9 +1829,432 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppInForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed && widget.enableBackgroundNetwork) {
       _pollLiveNotifications();
+      if (_isStudentOnlyDevice) {
+        unawaited(_sendStudentPresencePing(force: true));
+      }
     }
+  }
+
+  String _currentStudentPlatformLabel() {
+    if (kIsWeb) return 'Web (iPhone/Browser)';
+    if (Platform.isAndroid) return 'Android';
+    if (Platform.isIOS) return 'iOS';
+    if (Platform.isWindows) return 'Windows';
+    return 'Mobile';
+  }
+
+  String _currentStudentActivityLabel() {
+    if (_isInsideUnitScreen &&
+        _openedUnitId != null &&
+        _openedUnitId!.trim().isNotEmpty) {
+      return 'Unit ${_openedUnitId!.trim()}';
+    }
+    if (_openedParentUnitNumber != null) {
+      return 'Unit $_openedParentUnitNumber';
+    }
+    return 'Home';
+  }
+
+  Future<void> _sendStudentPresencePing({bool force = false}) async {
+    if (!_isStudentOnlyDevice || !_isAppInForeground) return;
+    final name = _currentStudentName.trim();
+    if (name.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!force && nowMs - _lastPresenceHeartbeatMs < 40000) return;
+    _lastPresenceHeartbeatMs = nowMs;
+    await _syncService.sendStudentPresenceHeartbeat(
+      studentName: name,
+      studentClass: _currentStudentClass.trim(),
+      deviceId: _deviceInstallId,
+      platform: _currentStudentPlatformLabel(),
+      activity: _currentStudentActivityLabel(),
+      teacherIpHint: _teacherIpHint,
+    );
+  }
+
+  Future<void> _pollTeacherOnlineStudents({bool force = false}) async {
+    if (_isStudentOnlyDevice) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!force && nowMs - _lastTeacherPresencePollMs < 15000) return;
+    _lastTeacherPresencePollMs = nowMs;
+    final incoming = await _syncService
+        .fetchOnlineStudentsFromCloud(windowMinutes: 10)
+        .timeout(
+          const Duration(seconds: 6),
+          onTimeout: () => <StudentPresenceRecord>[],
+        );
+    if (!mounted) return;
+    setState(() {
+      for (final rec in incoming) {
+        final key = rec.studentName.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        final existing = _onlineStudentsByKey[key];
+        if (existing == null || rec.lastSeenMs >= existing.lastSeenMs) {
+          _onlineStudentsByKey[key] = rec;
+        }
+      }
+      // Remove stale records older than 10 minutes
+      final cutoff = DateTime.now().millisecondsSinceEpoch - 600000;
+      _onlineStudentsByKey.removeWhere((_, v) => v.lastSeenMs < cutoff);
+    });
+  }
+
+  List<StudentPresenceRecord> get _liveOnlineStudents {
+    final list =
+        _onlineStudentsByKey.values.where((r) => r.isOnline).toList()
+          ..sort((a, b) => b.lastSeenMs.compareTo(a.lastSeenMs));
+    return list;
+  }
+
+  List<StudentPresenceRecord> get _recentlyOfflineStudents {
+    final list =
+        _onlineStudentsByKey.values.where((r) => !r.isOnline).toList()
+          ..sort((a, b) => b.lastSeenMs.compareTo(a.lastSeenMs));
+    return list;
+  }
+
+  Future<void> _openLiveOnlineStudentsDialog() async {
+    unawaited(_pollTeacherOnlineStudents(force: true));
+    String selectedClass = 'All Classes';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final online = _liveOnlineStudents;
+          final recent = _recentlyOfflineStudents;
+          final allClasses = <String>{'All Classes'};
+          for (final r in [...online, ...recent]) {
+            if (r.studentClass.trim().isNotEmpty) {
+              allClasses.add(r.studentClass.trim());
+            }
+          }
+          final filteredOnline = selectedClass == 'All Classes'
+              ? online
+              : online
+                  .where((r) => r.studentClass.trim() == selectedClass)
+                  .toList();
+          final filteredRecent = selectedClass == 'All Classes'
+              ? recent
+              : recent
+                  .where((r) => r.studentClass.trim() == selectedClass)
+                  .toList();
+
+          String formatAgo(int secs) {
+            if (secs < 5) return 'Just now';
+            if (secs < 60) return '${secs}s ago';
+            return '${secs ~/ 60}m ago';
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
+            titlePadding: const EdgeInsets.fromLTRB(20, 18, 16, 8),
+            title: Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: filteredOnline.isNotEmpty
+                        ? const Color(0xFF16A34A)
+                        : const Color(0xFF94A3B8),
+                    shape: BoxShape.circle,
+                    boxShadow: filteredOnline.isNotEmpty
+                        ? [
+                            BoxShadow(
+                              color: const Color(0xFF22C55E)
+                                  .withValues(alpha: 0.6),
+                              blurRadius: 8,
+                            ),
+                          ]
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Live Online Students (${filteredOnline.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 18,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh Online List',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: () async {
+                    await _pollTeacherOnlineStudents(force: true);
+                    if (ctx.mounted) setDlgState(() {});
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 560,
+              height: 440,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Shows students currently active inside the Student APK or Web App (updated automatically via Internet Cloud & School Wi-Fi).',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.blueGrey.shade700,
+                    ),
+                  ),
+                  if (allClasses.length > 1) ...[
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: allClasses.map((cls) {
+                          final active = cls == selectedClass;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(
+                                cls,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              selected: active,
+                              onSelected: (_) =>
+                                  setDlgState(() => selectedClass = cls),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: (filteredOnline.isEmpty && filteredRecent.isEmpty)
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.wifi_tethering_rounded,
+                                  size: 48,
+                                  color: Colors.blueGrey.shade300,
+                                ),
+                                const SizedBox(height: 10),
+                                const Text(
+                                  'No students online right now',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Students will appear here automatically once they open the updated app.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: Colors.blueGrey.shade600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ListView(
+                            children: [
+                              if (filteredOnline.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    'ONLINE NOW (${filteredOnline.length})',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.9,
+                                      color: Color(0xFF15803D),
+                                    ),
+                                  ),
+                                ),
+                                for (final s in filteredOnline)
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF0FDF4),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: const Color(0xFF86EFAC),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 10,
+                                          height: 10,
+                                          decoration: const BoxDecoration(
+                                            color: Color(0xFF16A34A),
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      s.studentName,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w900,
+                                                        fontSize: 14,
+                                                        color:
+                                                            Color(0xFF0F172A),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (s.studentClass
+                                                      .isNotEmpty) ...[
+                                                    const SizedBox(width: 6),
+                                                    Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 7,
+                                                        vertical: 2,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(
+                                                            0xFFE0E7FF),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(999),
+                                                      ),
+                                                      child: Text(
+                                                        s.studentClass,
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          color:
+                                                              Color(0xFF3730A3),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                'Studying: ${s.activity} • ${s.platform}',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  color:
+                                                      Colors.blueGrey.shade700,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        Text(
+                                          formatAgo(s.secondsAgo),
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF15803D),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                              if (filteredRecent.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    'RECENTLY ACTIVE (${filteredRecent.length})',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.9,
+                                      color: Colors.blueGrey.shade600,
+                                    ),
+                                  ),
+                                ),
+                                for (final s in filteredRecent)
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF8FAFC),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: const Color(0xFFE2E8F0),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.circle,
+                                          size: 9,
+                                          color: Color(0xFF94A3B8),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            '${s.studentName}${s.studentClass.isNotEmpty ? ' (${s.studentClass})' : ''} • Last in ${s.activity}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0xFF475569),
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          formatAgo(s.secondsAgo),
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Color(0xFF64748B),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -2058,6 +2497,21 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       }
       if (settings['studentAvatarEmoji'] is String) {
         _studentAvatarEmoji = settings['studentAvatarEmoji'] as String;
+      }
+      if (settings['studentHeroSkinId'] is String &&
+          (settings['studentHeroSkinId'] as String).trim().isNotEmpty) {
+        _studentHeroSkinId = (settings['studentHeroSkinId'] as String).trim();
+      }
+      if (settings['studentEquippedBadgeIds'] is List) {
+        _equippedBadgeIds = (settings['studentEquippedBadgeIds'] as List)
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .take(3)
+            .toList();
+      }
+      if (settings['highlightCarouselSoundEnabled'] is bool) {
+        _highlightCarouselSoundEnabled =
+            settings['highlightCarouselSoundEnabled'] as bool;
       }
       if (settings['deviceInstallId'] is String &&
           (settings['deviceInstallId'] as String).trim().isNotEmpty) {
@@ -2502,6 +2956,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       }
 
       if (_isStudentOnlyDevice) {
+        unawaited(_sendStudentPresencePing());
         final liveHws = await _syncService
             .syncHomeworksFromCloud(teacherIpHint: _teacherIpHint)
             .timeout(const Duration(seconds: 8), onTimeout: () => _homeworks);
@@ -2589,7 +3044,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           _maybeShowStartupPendingHomeworkDialog();
         }
       } else {
-        // Teacher .exe: check for new student homework/test submissions!
+        // Teacher .exe: poll live online students + check for new student homework/test submissions!
+        unawaited(_pollTeacherOnlineStudents());
         final liveSubs = await _syncService
             .syncSubmissionsFromCloud()
             .timeout(const Duration(seconds: 8), onTimeout: () => _submissions);
@@ -2651,6 +3107,9 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       'studentProfileAvatarBase64': _studentProfileAvatarBase64,
       'studentGmailPhotoUrl': _studentGmailPhotoUrl,
       'studentAvatarEmoji': _studentAvatarEmoji,
+      'studentHeroSkinId': _studentHeroSkinId,
+      'studentEquippedBadgeIds': _equippedBadgeIds,
+      'highlightCarouselSoundEnabled': _highlightCarouselSoundEnabled,
       'linkedGoogleAccount': _linkedGoogleAccount,
       'deviceInstallId': _deviceInstallId,
       'aboutDescription': _aboutDescription,
@@ -2713,6 +3172,9 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       'studentGender': _currentStudentGender,
       'studentJoinedAt': _studentJoinedAt?.toIso8601String() ?? '',
       'studentAvatarEmoji': _studentAvatarEmoji,
+      'studentHeroSkinId': _studentHeroSkinId,
+      'studentEquippedBadgeIds': _equippedBadgeIds,
+      'highlightCarouselSoundEnabled': _highlightCarouselSoundEnabled,
       'studentProfileAvatarBase64': _studentProfileAvatarBase64,
       'studentGmailPhotoUrl': _studentGmailPhotoUrl,
       'linkedGoogleAccount': _linkedGoogleAccount,
@@ -2825,6 +3287,15 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       }
       if (_studentGmailPhotoUrl.trim().isEmpty && remotePhotoUrl.isNotEmpty) {
         _studentGmailPhotoUrl = remotePhotoUrl;
+        changed = true;
+      }
+      if (_equippedBadgeIds.isEmpty &&
+          remote['studentEquippedBadgeIds'] is List) {
+        _equippedBadgeIds = (remote['studentEquippedBadgeIds'] as List)
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .take(3)
+            .toList();
         changed = true;
       }
       if (_linkedGoogleAccount == 'Not signed in' &&
@@ -3301,6 +3772,18 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     unlockIfNeeded('grand_legend', entry.totalPoints >= 2500);
     unlockIfNeeded('star_collector', entry.totalStars >= 50);
     unlockIfNeeded('diamond_hunter', entry.totalDiamonds >= 3);
+    unlockIfNeeded(
+      'perfect_streak_5',
+      entry.bestPerfectFirstAttemptStreak >= 5,
+    );
+    unlockIfNeeded(
+      'perfect_streak_10',
+      entry.bestPerfectFirstAttemptStreak >= 10,
+    );
+    unlockIfNeeded(
+      'perfect_streak_15',
+      entry.bestPerfectFirstAttemptStreak >= 15,
+    );
     final completedHwCount = _submissions
         .where((s) =>
             s.studentName.trim().toLowerCase() ==
@@ -3503,6 +3986,18 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         updatedTotalPoints = targetEntry.totalPoints;
         targetEntry.totalStars += starsDelta;
         targetEntry.totalDiamonds += diamondsEarned;
+        if (!hasPriorAttempt && maxPoints > 0) {
+          if (pointsEarned >= maxPoints) {
+            targetEntry.consecutivePerfectFirstAttempt += 1;
+            if (targetEntry.consecutivePerfectFirstAttempt >
+                targetEntry.bestPerfectFirstAttemptStreak) {
+              targetEntry.bestPerfectFirstAttemptStreak =
+                  targetEntry.consecutivePerfectFirstAttempt;
+            }
+          } else {
+            targetEntry.consecutivePerfectFirstAttempt = 0;
+          }
+        }
         if (!hasPriorAttempt) {
           targetEntry.lessonsCompleted += 1;
         }
@@ -3941,6 +4436,33 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                                     fontWeight: FontWeight.w800,
                                     color: Color(0xFF0F172A),
                                     height: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.verified_rounded,
+                                size: 17,
+                                color: Colors.indigo,
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'App Version: v2.0.0 • Year Created: 2026',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF334155),
+                                    height: 1.4,
                                   ),
                                 ),
                               ),
@@ -4491,6 +5013,239 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     return false;
   }
 
+  Future<bool> _verifyTeacherCodeForProfile({BuildContext? fromContext}) async {
+    final dialogContext = fromContext ?? context;
+    if (!dialogContext.mounted) return false;
+    final codeCtrl = TextEditingController();
+    String? errorMsg;
+    final expectedPassword = _teacherModePassword.trim().isNotEmpty
+        ? _teacherModePassword.trim()
+        : 'teacher11';
+    bool isValidTeacherCode(String raw) {
+      final cleaned = raw.trim();
+      if (cleaned.isEmpty) return false;
+      return cleaned == expectedPassword || cleaned == '2026';
+    }
+
+    final verified = await showDialog<bool>(
+      context: dialogContext,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: const Row(
+            children: [
+              Icon(
+                Icons.verified_user_rounded,
+                color: Color(0xFF1D4ED8),
+                size: 26,
+              ),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Teacher Authorization Code',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 18,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Student devices are locked to 1 profile. Enter the Teacher Authorization Code to switch or add a student profile.',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      color: Color(0xFF334155),
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: codeCtrl,
+                    autofocus: true,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: 'Teacher Authorization Code',
+                      hintText: 'Enter teacher PIN or password',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
+                      border: const OutlineInputBorder(),
+                      errorText: errorMsg,
+                    ),
+                    onChanged: (_) {
+                      if (errorMsg != null) {
+                        setDialogState(() => errorMsg = null);
+                      }
+                    },
+                    onSubmitted: (_) {
+                      if (isValidTeacherCode(codeCtrl.text)) {
+                        Navigator.of(ctx).pop(true);
+                      } else {
+                        setDialogState(() {
+                          errorMsg =
+                              'Incorrect teacher code. Please ask your teacher.';
+                        });
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.lock_open_rounded, size: 18),
+              label: const Text('Verify Code'),
+              onPressed: () {
+                if (isValidTeacherCode(codeCtrl.text)) {
+                  Navigator.of(ctx).pop(true);
+                } else {
+                  setDialogState(() {
+                    errorMsg =
+                        'Incorrect teacher code. Please ask your teacher.';
+                  });
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    codeCtrl.dispose();
+    return verified == true;
+  }
+
+  void _startAddNewStudentProfile() {
+    setState(() {
+      _currentStudentName = '';
+      _currentStudentClass = '';
+      _currentStudentDob = '';
+      _currentStudentSchool = '';
+      _currentStudentId = '';
+      _currentStudentGender = '';
+      _studentJoinedAt = null;
+      if (_isStudentOnlyDevice) {
+        _linkedGoogleAccount = 'Not signed in';
+      }
+      _studentProfilePhotoPath = '';
+      _studentProfileAvatarBase64 = '';
+      _studentGmailPhotoUrl = '';
+      _studentAvatarEmoji = '';
+      _studentHeroSkinId = '';
+      _equippedBadgeIds = [];
+      _profileSetupCompleted = false;
+      _openedParentUnitNumber = null;
+      _openedUnitId = null;
+    });
+    if (_isStudentOnlyDevice) {
+      unawaited(_syncService.signOutGoogle());
+    }
+    unawaited(_persistSettings());
+    if (!_isStudentOnlyDevice && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _joinOrSwitchStudentDialog();
+      });
+    }
+  }
+
+  Future<void> _awardPvpDuelRewards({
+    required int pointsEarned,
+    required int starsEarned,
+    required bool isWin,
+    required String opponentName,
+  }) async {
+    if (_currentStudentName.trim().isEmpty) return;
+    int prevTotalPoints = 0;
+    int updatedTotalPoints = 0;
+    var newlyUnlockedBadges = <MilestoneBadgeDefinition>[];
+    final cleanOpponent =
+        opponentName.trim().isNotEmpty ? opponentName.trim() : 'Classmate';
+    final record = StudentSubmissionRecord(
+      id: 'pvp_${DateTime.now().millisecondsSinceEpoch}_${_currentStudentName.hashCode.abs()}',
+      studentName: _currentStudentName,
+      studentClass: _currentStudentClass.trim(),
+      unitId: _selectedUnitId,
+      itemType: 'game',
+      itemId: 'pvp_duel_${DateTime.now().millisecondsSinceEpoch}',
+      itemTitle:
+          '⚡ PvP Speed Duel vs $cleanOpponent (${isWin ? 'Victory' : 'Match'})',
+      totalScore: pointsEarned,
+      maxScore: 15,
+      seenByTeacher: !_isStudentOnlyDevice,
+    );
+
+    setState(() {
+      _submissions.add(record);
+      _knownSubmissionIds.add(record.id);
+      final entry = _ensureCurrentStudentLeaderboardEntry();
+      if (entry != null) {
+        prevTotalPoints = entry.totalPoints;
+        entry.totalPoints += pointsEarned;
+        updatedTotalPoints = entry.totalPoints;
+        entry.totalStars += starsEarned;
+        entry.updatedAt = DateTime.now();
+        newlyUnlockedBadges = _evaluateAndApplyEngagementUpdate(
+          entry,
+          updateStudyStreak: true,
+          scoreEarned: pointsEarned,
+          maxPossible: 15,
+        );
+      }
+      _leaderboard.sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
+      globalLeaderboardNotifier.value = List.from(_leaderboard);
+    });
+
+    await _syncService.saveLeaderboardLocally(
+      _leaderboard,
+      publishToCloud: true,
+      teacherIpHint: _teacherIpHint,
+    );
+    await _syncService.recordAndPublishStudentSubmission(
+      record,
+      teacherIpHint: _teacherIpHint,
+    );
+    if (!_isStudentOnlyDevice) {
+      await _saveAndSync();
+      _checkTeacherRewardMilestones();
+    } else {
+      final threshold =
+          _rewardPointsThreshold > 0 ? _rewardPointsThreshold : 1000;
+      if ((updatedTotalPoints ~/ threshold) > (prevTotalPoints ~/ threshold) &&
+          mounted) {
+        _speakNotificationIfEnabled(
+          'Congratulations $_currentStudentName! You reached $updatedTotalPoints points and unlocked the Reward Wheel!',
+        );
+      }
+    }
+    if (newlyUnlockedBadges.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 5),
+          backgroundColor: const Color(0xFF4F46E5),
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            '🏆 New Badge Unlocked: ${newlyUnlockedBadges.map((b) => '${b.emoji} ${b.title}').join(', ')}!',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
+  }
+
   void _openSettingsScreen() {
     Navigator.of(context).push(
       buildSmoothPageRoute(
@@ -4516,6 +5271,10 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           onSwitchStudentProfile: _joinOrSwitchStudentDialog,
           onSwitchStudentProfileWithContext: (settingsCtx) =>
               _joinOrSwitchStudentDialog(fromContext: settingsCtx),
+          onVerifyTeacherCodeForProfile: _verifyTeacherCodeForProfile,
+          onAddNewStudentProfile: _startAddNewStudentProfile,
+          appVersionLabel: 'v2.0.0',
+          yearCreatedLabel: '2026',
           onLinkGmailProfile: _openSyncAndAccountDialog,
           onLinkGmailProfileWithContext: (settingsCtx) =>
               _openSyncAndAccountDialog(fromContext: settingsCtx),
@@ -5183,6 +5942,78 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           lessonsCompleted: initialEntry?.lessonsCompleted ?? 0,
           unlockedBadgesCount: initialEntry?.unlockedBadges.length ?? 0,
           totalBadgesCount: kMilestoneBadgeDefinitions.length,
+          unlockedUnitsCount:
+              initialEntry?.unlockedUnits.length ?? _unlockedUnits.length,
+          dailyCheckInDay: initialEntry?.dailyCheckInDay ?? 1,
+          isPro: _isCurrentStudentPro,
+          studentGender: _currentStudentGender,
+          initialHeroSkinId: _studentHeroSkinId,
+          onSelectHeroSkin: (skinId) {
+            setState(() => _studentHeroSkinId = skinId);
+            unawaited(_persistSettings());
+          },
+          onUpgradeToPro: _openProUpgradeDialog,
+          onTakeSelfiePhoto: () async {
+            final picked = await ImagePicker().pickImage(
+              source: ImageSource.camera,
+              maxWidth: 256,
+              maxHeight: 256,
+              imageQuality: 75,
+            );
+            if (picked == null) return null;
+            final bytes = await picked.readAsBytes();
+            final encoded = bytes.isNotEmpty ? base64Encode(bytes) : '';
+            final saved =
+                await _syncService.copyTeacherImageToBank(picked.path);
+            return (
+              path: saved.isNotEmpty ? saved : picked.path,
+              base64: encoded,
+            );
+          },
+          featuredBadges: () {
+            final unlockedIds =
+                (initialEntry?.unlockedBadges ?? const <String>[]).toSet();
+            final picked =
+                <({String id, String emoji, String title, Color color})>[];
+            // Show only the highest evolved 5/10/15 Flawless Strike crest first!
+            const streakOrder = [
+              'perfect_streak_15',
+              'perfect_streak_10',
+              'perfect_streak_5',
+            ];
+            for (final sid in streakOrder) {
+              if (unlockedIds.contains(sid)) {
+                for (final def in kMilestoneBadgeDefinitions) {
+                  if (def.id == sid) {
+                    picked.add((
+                      id: def.id,
+                      emoji: def.emoji,
+                      title: def.title,
+                      color: def.color,
+                    ));
+                    break;
+                  }
+                }
+                break;
+              }
+            }
+            for (final id in (initialEntry?.unlockedBadges ?? const <String>[])) {
+              if (picked.length >= 3) break;
+              if (streakOrder.contains(id)) continue;
+              for (final def in kMilestoneBadgeDefinitions) {
+                if (def.id == id) {
+                  picked.add((
+                    id: def.id,
+                    emoji: def.emoji,
+                    title: def.title,
+                    color: def.color,
+                  ));
+                  break;
+                }
+              }
+            }
+            return picked;
+          }(),
           pendingHomeworkCount: _activePendingHomeworksForStudent().length,
           claimedDailyBonusToday: initialEntry?.lastDailyClaimDate == _todayYmd(),
           nextDailyBonusPts:
@@ -5192,6 +6023,59 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           onOpenDailyActivity: _openDailyActivityHub,
           onOpenHomework: _openHomeworkAndScoresCenterDialog,
           onOpenRankings: _openLeaderboardDialog,
+          unlockedBadgeIds: initialEntry?.unlockedBadges ?? const [],
+          initialEquippedBadgeIds: _equippedBadgeIds,
+          onUpdateEquippedBadges: (ids) {
+            setState(() => _equippedBadgeIds = List<String>.from(ids));
+            unawaited(_persistSettings());
+          },
+          onOpenAllBadges: () {
+            if (!mounted) return;
+            final latestEntry = _findLeaderboardEntryFor(_currentStudentName);
+            showDialog<void>(
+              context: context,
+              builder: (_) => MilestoneBadgesAndStickersDialog(
+                studentName: _currentStudentName.trim().isNotEmpty
+                    ? _currentStudentName.trim()
+                    : 'Student',
+                streakDays: latestEntry?.streakDays ?? 0,
+                totalPoints: latestEntry?.totalPoints ?? 0,
+                unlockedBadges: latestEntry?.unlockedBadges ?? const [],
+                equippedBadgeIds: _equippedBadgeIds,
+              ),
+            );
+          },
+          onOpenPvpArena: () {
+            if (!mounted) return;
+            final latestEntry = _findLeaderboardEntryFor(_currentStudentName);
+            final latestSorted = List<LeaderboardEntry>.from(_leaderboard)
+              ..sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
+            final latestIdx = latestSorted.indexWhere(
+              (e) =>
+                  e.studentName.trim().toLowerCase() ==
+                  _currentStudentName.trim().toLowerCase(),
+            );
+            final latestRankLabel =
+                latestIdx >= 0 ? '#${latestIdx + 1}' : '—';
+            final playerName = _currentStudentName.trim().isNotEmpty
+                ? _currentStudentName.trim()
+                : 'Student';
+            Navigator.of(context).push(
+              buildSmoothPageRoute(
+                PvpSpeedDuelScreen(
+                  playerName: playerName,
+                  playerClass: _currentStudentClass.trim(),
+                  playerRankLabel: latestRankLabel,
+                  playerPoints: latestEntry?.totalPoints ?? 0,
+                  playerAvatarSkinId: _studentHeroSkinId,
+                  playerGender: _currentStudentGender,
+                  playerEquippedBadgeIds: List<String>.from(_equippedBadgeIds),
+                  leaderboard: List<LeaderboardEntry>.from(_leaderboard),
+                  onMatchComplete: _awardPvpDuelRewards,
+                ),
+              ),
+            );
+          },
           backgroundColor: _bgColor,
           customBgImagePath: _customBgImagePath,
           avatarBuilder: ({
@@ -5248,11 +6132,15 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
             required String gmailPhotoUrl,
             required bool avatarDirty,
           }) async {
-            final newName = name.trim();
             final oldName = _currentStudentName.trim();
             final oldClass = _currentStudentClass.trim();
             final oldDob = _currentStudentDob.trim();
-            final newClass = studentClass.trim();
+            final newName = (_isStudentOnlyDevice && oldName.isNotEmpty)
+                ? oldName
+                : name.trim();
+            final newClass = (_isStudentOnlyDevice && oldClass.isNotEmpty)
+                ? oldClass
+                : studentClass.trim();
             final newDob = dob.trim();
             if (newName.isEmpty) {
               return StudentProfileSaveResult(
@@ -8773,6 +9661,14 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     return _HomeHighlightCarousel(
       pendingHomeworks: pendingHws,
       latestAnnouncement: latestNews,
+      soundEnabled: _highlightCarouselSoundEnabled,
+      onToggleSound: (enabled) {
+        setState(() => _highlightCarouselSoundEnabled = enabled);
+        unawaited(_persistSettings());
+        if (!enabled) {
+          unawaited(stopHighlightPreviewSound());
+        }
+      },
       onOpenHomework: _openHomeworkAndScoresCenterDialog,
       onLaunchHomework: _launchAssignedHomework,
       onOpenAnnouncements: _openAnnouncementsDialog,
@@ -14953,6 +15849,32 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                             children: [
                               FilledButton.icon(
                                 style: FilledButton.styleFrom(
+                                  backgroundColor: _liveOnlineStudents.isNotEmpty
+                                      ? const Color(0xFF15803D)
+                                      : const Color(0xFF334155),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 12,
+                                  ),
+                                ),
+                                icon: Icon(
+                                  Icons.circle,
+                                  size: 11,
+                                  color: _liveOnlineStudents.isNotEmpty
+                                      ? const Color(0xFF4ADE80)
+                                      : const Color(0xFF94A3B8),
+                                ),
+                                label: Text(
+                                  '${_liveOnlineStudents.length} Online Now',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                onPressed: _openLiveOnlineStudentsDialog,
+                              ),
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
                                   backgroundColor: const Color(0xFF0F766E),
                                   foregroundColor: Colors.white,
                                   padding: const EdgeInsets.symmetric(
@@ -17298,217 +18220,318 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                 backgroundColor: Colors.transparent,
                 flexibleSpace: const LiquidGlassAppBarBackground(),
                 automaticallyImplyLeading: false,
-                titleSpacing: tinyAppBar ? 8 : (compactAppBar ? 12 : null),
-                title: Container(
-                  padding: _uiTheme == AppVisualTheme.classic
-                      ? EdgeInsets.zero
-                      : EdgeInsets.symmetric(
-                          horizontal: tinyAppBar ? 7 : 10,
-                          vertical: 4,
+                centerTitle: false,
+                titleSpacing: _isStudentOnlyDevice
+                    ? (tinyAppBar ? 8 : 12)
+                    : (tinyAppBar ? 8 : (compactAppBar ? 12 : null)),
+                title: _isStudentOnlyDevice
+                    ? GestureDetector(
+                        key: const Key('student_home_avatar_orb'),
+                        onLongPress: _showGrade11Header3DTouchPopup,
+                        child: _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: 'Student Avatar',
+                            onPressed: () => _openSyncAndAccountDialog(
+                              showAccountSyncAndDangerActions: false,
+                            ),
+                            icon: _buildStudentProfileAvatar(
+                              radius: tinyAppBar ? 13 : 15,
+                            ),
+                          ),
+                          compact: compactAppBar,
                         ),
-                  decoration: _uiTheme == AppVisualTheme.classic
-                      ? null
-                      : appThemedPillDecoration(_uiTheme),
-                  child: GestureDetector(
-                    key: const Key('grade11_header_3d_touch'),
-                    behavior: HitTestBehavior.opaque,
-                    onLongPress: _showGrade11Header3DTouchPopup,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Image.asset(
-                            'assets/logo.png',
-                            width: tinyAppBar ? 22 : 26,
-                            height: tinyAppBar ? 22 : 26,
-                            fit: BoxFit.cover,
+                      )
+                    : Container(
+                        padding: _uiTheme == AppVisualTheme.classic
+                            ? EdgeInsets.zero
+                            : EdgeInsets.symmetric(
+                                horizontal: tinyAppBar ? 7 : 10,
+                                vertical: 4,
+                              ),
+                        decoration: _uiTheme == AppVisualTheme.classic
+                            ? null
+                            : appThemedPillDecoration(_uiTheme),
+                        child: GestureDetector(
+                          key: const Key('grade11_header_3d_touch'),
+                          behavior: HitTestBehavior.opaque,
+                          onLongPress: _showGrade11Header3DTouchPopup,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.asset(
+                                  'assets/logo.png',
+                                  width: tinyAppBar ? 22 : 26,
+                                  height: tinyAppBar ? 22 : 26,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                              SizedBox(width: tinyAppBar ? 6 : 8),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    'Grade 11',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: tinyAppBar ? 14 : 15.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        SizedBox(width: tinyAppBar ? 6 : 8),
-                        Flexible(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Grade 11',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: tinyAppBar ? 14 : 15.5,
+                      ),
+                actions: _isStudentOnlyDevice
+                    ? [
+                        // 1. Notifications & Announcements
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip:
+                                'Notifications, Announcements & Reward Wheel 🔔',
+                            onPressed: _openAnnouncementsDialog,
+                            icon: Badge(
+                              isLabelVisible: notificationCenterBadgeCount > 0,
+                              backgroundColor: Colors.redAccent,
+                              label: Text('$notificationCenterBadgeCount'),
+                              child: const Icon(
+                                Icons.notifications_active_rounded,
+                                color: Colors.deepOrange,
                               ),
                             ),
                           ),
+                          compact: compactAppBar,
                         ),
+                        const SizedBox(width: 6),
+                        // 2. Student Homework
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip:
+                                'Homework ($pendingStudentHomeworksCount pending)',
+                            onPressed: _openHomeworkAndScoresCenterDialog,
+                            icon: Badge(
+                              isLabelVisible: pendingStudentHomeworksCount > 0,
+                              label: Text('$pendingStudentHomeworksCount'),
+                              child: const Icon(
+                                Icons.menu_book_rounded,
+                                color: Colors.indigo,
+                              ),
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        // 3. Monthly Tests (only when teacher explicitly shows at least one)
+                        if (_monthlyTests.any((t) => t.isVisibleToStudents)) ...[
+                          const SizedBox(width: 6),
+                          _wrapAppBarOrb(
+                            IconButton(
+                              key: const Key('student_monthly_tests_btn'),
+                              tooltip: 'Monthly Tests',
+                              onPressed: _openMonthlyTestsScreen,
+                              icon: const Icon(
+                                Icons.quiz_rounded,
+                                color: Color(0xFFDC2626),
+                              ),
+                            ),
+                            compact: compactAppBar,
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        // 4. 1,000-Point Spin-to-Win Reward Wheel
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: '1,000-Point Reward Wheel 🎡',
+                            onPressed: () => _openRewardWheelDialog(),
+                            icon: Badge(
+                              isLabelVisible: myRewardSpinsReady > 0,
+                              backgroundColor: const Color(0xFFD97706),
+                              label: Text('$myRewardSpinsReady'),
+                              child: const Icon(
+                                Icons.casino_rounded,
+                                color: Color(0xFFD97706),
+                              ),
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        const SizedBox(width: 6),
+                        // 5. Class Rankings / Leaderboard
+                        _wrapAppBarOrb(
+                          IconButton(
+                            key: const Key('student_home_rankings_btn'),
+                            tooltip: 'Rankings',
+                            onPressed: _openLeaderboardDialog,
+                            icon: const Icon(
+                              Icons.emoji_events_rounded,
+                              color: Color(0xFFF59E0B),
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        const SizedBox(width: 6),
+                        // 6. Settings
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: 'Settings',
+                            icon: const Icon(Icons.settings),
+                            onPressed: _openSettingsScreen,
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        SizedBox(width: compactAppBar ? 6 : 10),
+                      ]
+                    : [
+                        // 0. Daily Activity Hub (Ring, Mistakes, Flashcards, Cheat-Sheets, Shadow Coach, Study Circle)
+                        _wrapAppBarOrb(
+                          IconButton(
+                            key: const Key('open_daily_activity_hub_btn'),
+                            tooltip:
+                                'Daily Activity (Study Ring, Flashcards & Notes)',
+                            icon: const Icon(
+                              Icons.auto_stories_rounded,
+                              color: Color(0xFF0EA5E9),
+                            ),
+                            onPressed: _openDailyActivityHub,
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        // 1. Profile Avatar (Quick Profile & Details only)
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: _currentStudentName.trim().isNotEmpty
+                                ? 'Teacher Profile ($_currentStudentName)'
+                                : (_teacherDisplayName.trim().isNotEmpty
+                                    ? 'Teacher Profile ($_teacherDisplayName)'
+                                    : 'Teacher Profile'),
+                            onPressed: () => _openSyncAndAccountDialog(
+                              showAccountSyncAndDangerActions: false,
+                            ),
+                            icon: _buildStudentProfileAvatar(
+                              radius: tinyAppBar ? 12 : 14,
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        // 2. Class Announcements & Notification Center Ring Bell Icon (🔔)
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip:
+                                'Notifications, Announcements & Reward Wheel 🔔',
+                            onPressed: _openAnnouncementsDialog,
+                            icon: Badge(
+                              isLabelVisible: notificationCenterBadgeCount > 0,
+                              backgroundColor: Colors.redAccent,
+                              label: Text('$notificationCenterBadgeCount'),
+                              child: const Icon(
+                                Icons.notifications_active_rounded,
+                                color: Colors.deepOrange,
+                              ),
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        // 3. Assign Homework + Teacher Management (Windows EXE)
+                        if (Platform.isWindows) ...[
+                          _wrapAppBarOrb(
+                            IconButton(
+                              key: const Key('teacher_live_online_btn'),
+                              tooltip:
+                                  'Live Online Students (${_liveOnlineStudents.length} online now)',
+                              onPressed: _openLiveOnlineStudentsDialog,
+                              icon: Badge(
+                                isLabelVisible: _liveOnlineStudents.isNotEmpty,
+                                backgroundColor: const Color(0xFF16A34A),
+                                label: Text('${_liveOnlineStudents.length}'),
+                                child: Icon(
+                                  Icons.wifi_tethering_rounded,
+                                  color: _liveOnlineStudents.isNotEmpty
+                                      ? const Color(0xFF16A34A)
+                                      : Colors.blueGrey.shade600,
+                                ),
+                              ),
+                            ),
+                            compact: compactAppBar,
+                          ),
+                          _wrapAppBarOrb(
+                            IconButton(
+                              key: const Key('teacher_monthly_tests_btn'),
+                              tooltip:
+                                  'Monthly Tests (50-Min Editable & Print A4)',
+                              onPressed: _openMonthlyTestsScreen,
+                              icon: const Icon(
+                                Icons.description_rounded,
+                                color: Color(0xFFB45309),
+                              ),
+                            ),
+                            compact: compactAppBar,
+                          ),
+                          _wrapAppBarOrb(
+                            IconButton(
+                              tooltip:
+                                  'Assign & Track Homework ($assignedHomeworksCount assigned)',
+                              onPressed: _openHomeworkAndScoresCenterDialog,
+                              icon: Badge(
+                                isLabelVisible: assignedHomeworksCount > 0,
+                                backgroundColor: Colors.indigo,
+                                label: Text('$assignedHomeworksCount'),
+                                child: const Icon(
+                                  Icons.assignment_add,
+                                  color: Colors.indigo,
+                                ),
+                              ),
+                            ),
+                            compact: compactAppBar,
+                          ),
+                          _wrapAppBarOrb(
+                            IconButton(
+                              tooltip:
+                                  'Teacher Management (Students, Work & .xlsx Scores)',
+                              onPressed: () => _openTeacherManagementScreen(),
+                              icon: Badge(
+                                isLabelVisible: unseenSubmissionsCount > 0,
+                                label: Text('$unseenSubmissionsCount'),
+                                child: const Icon(
+                                  Icons.manage_accounts_rounded,
+                                  color: Color(0xFF0F766E),
+                                ),
+                              ),
+                            ),
+                            compact: compactAppBar,
+                          ),
+                        ],
+                        // 4. 1,000-Point Spin-to-Win Reward Wheel Icon
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: '1,000-Point Reward Wheel 🎡',
+                            onPressed: () => _openRewardWheelDialog(),
+                            icon: Badge(
+                              isLabelVisible: teacherRewardReadyCount > 0,
+                              backgroundColor: const Color(0xFFD97706),
+                              label: Text('$teacherRewardReadyCount'),
+                              child: const Icon(
+                                Icons.casino_rounded,
+                                color: Color(0xFFD97706),
+                              ),
+                            ),
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        // 5. Settings Icon (includes Switch Student Profile, Sync Now, Leaderboard & About)
+                        _wrapAppBarOrb(
+                          IconButton(
+                            tooltip: 'Settings',
+                            icon: const Icon(Icons.settings),
+                            onPressed: _openSettingsScreen,
+                          ),
+                          compact: compactAppBar,
+                        ),
+                        SizedBox(width: compactAppBar ? 2 : 4),
                       ],
-                    ),
-                  ),
-                ),
-                actions: [
-                  // 0. Daily Activity Hub (Ring, Mistakes, Flashcards, Cheat-Sheets, Shadow Coach, Study Circle)
-                  _wrapAppBarOrb(
-                    IconButton(
-                      key: const Key('open_daily_activity_hub_btn'),
-                      tooltip: 'Daily Activity (Study Ring, Flashcards & Notes)',
-                      icon: const Icon(
-                        Icons.auto_stories_rounded,
-                        color: Color(0xFF0EA5E9),
-                      ),
-                      onPressed: _openDailyActivityHub,
-                    ),
-                    compact: compactAppBar,
-                  ),
-                  // 1. Profile Avatar (Quick Profile & Details only)
-                  _wrapAppBarOrb(
-                    IconButton(
-                      tooltip: _isStudentOnlyDevice
-                          ? 'Student Profile ($_currentStudentName)'
-                          : (_currentStudentName.trim().isNotEmpty
-                              ? 'Teacher Profile ($_currentStudentName)'
-                              : (_teacherDisplayName.trim().isNotEmpty
-                                  ? 'Teacher Profile ($_teacherDisplayName)'
-                                  : 'Teacher Profile')),
-                      onPressed: () => _openSyncAndAccountDialog(
-                        showAccountSyncAndDangerActions: false,
-                      ),
-                      icon: _buildStudentProfileAvatar(
-                        radius: tinyAppBar ? 12 : 14,
-                      ),
-                    ),
-                    compact: compactAppBar,
-                  ),
-                  // 2. Class Announcements & Notification Center Ring Bell Icon (🔔)
-                  _wrapAppBarOrb(
-                    IconButton(
-                      tooltip:
-                          'Notifications, Announcements & Reward Wheel 🔔',
-                      onPressed: _openAnnouncementsDialog,
-                      icon: Badge(
-                        isLabelVisible: notificationCenterBadgeCount > 0,
-                        backgroundColor: Colors.redAccent,
-                        label: Text('$notificationCenterBadgeCount'),
-                        child: const Icon(
-                          Icons.notifications_active_rounded,
-                          color: Colors.deepOrange,
-                        ),
-                      ),
-                    ),
-                    compact: compactAppBar,
-                  ),
-                  // 3. Student Homework (Android APK) OR Assign Homework + Teacher Management (Windows EXE)
-                  if (_isStudentOnlyDevice) ...[
-                    _wrapAppBarOrb(
-                      IconButton(
-                        tooltip:
-                            'Homework ($pendingStudentHomeworksCount pending)',
-                        onPressed: _openHomeworkAndScoresCenterDialog,
-                        icon: Badge(
-                          isLabelVisible: pendingStudentHomeworksCount > 0,
-                          label: Text('$pendingStudentHomeworksCount'),
-                          child: const Icon(
-                            Icons.menu_book_rounded,
-                            color: Colors.indigo,
-                          ),
-                        ),
-                      ),
-                      compact: compactAppBar,
-                    ),
-                    // Strictly hidden from students unless teacher explicitly shows at least one Monthly Test!
-                    if (_monthlyTests.any((t) => t.isVisibleToStudents))
-                      _wrapAppBarOrb(
-                        IconButton(
-                          key: const Key('student_monthly_tests_btn'),
-                          tooltip: 'Monthly Tests',
-                          onPressed: _openMonthlyTestsScreen,
-                          icon: const Icon(
-                            Icons.quiz_rounded,
-                            color: Color(0xFFDC2626),
-                          ),
-                        ),
-                        compact: compactAppBar,
-                      ),
-                  ]
-                  else if (!_isStudentOnlyDevice && Platform.isWindows) ...[
-                    _wrapAppBarOrb(
-                      IconButton(
-                        key: const Key('teacher_monthly_tests_btn'),
-                        tooltip: 'Monthly Tests (50-Min Editable & Print A4)',
-                        onPressed: _openMonthlyTestsScreen,
-                        icon: const Icon(
-                          Icons.description_rounded,
-                          color: Color(0xFFB45309),
-                        ),
-                      ),
-                      compact: compactAppBar,
-                    ),
-                    _wrapAppBarOrb(
-                      IconButton(
-                        tooltip:
-                            'Assign & Track Homework ($assignedHomeworksCount assigned)',
-                        onPressed: _openHomeworkAndScoresCenterDialog,
-                        icon: Badge(
-                          isLabelVisible: assignedHomeworksCount > 0,
-                          backgroundColor: Colors.indigo,
-                          label: Text('$assignedHomeworksCount'),
-                          child: const Icon(
-                            Icons.assignment_add,
-                            color: Colors.indigo,
-                          ),
-                        ),
-                      ),
-                      compact: compactAppBar,
-                    ),
-                    _wrapAppBarOrb(
-                      IconButton(
-                        tooltip:
-                            'Teacher Management (Students, Work & .xlsx Scores)',
-                        onPressed: () => _openTeacherManagementScreen(),
-                        icon: Badge(
-                          isLabelVisible: unseenSubmissionsCount > 0,
-                          label: Text('$unseenSubmissionsCount'),
-                          child: const Icon(
-                            Icons.manage_accounts_rounded,
-                            color: Color(0xFF0F766E),
-                          ),
-                        ),
-                      ),
-                      compact: compactAppBar,
-                    ),
-                  ],
-                  // 4. 1,000-Point Spin-to-Win Reward Wheel Icon
-                  _wrapAppBarOrb(
-                    IconButton(
-                      tooltip: '1,000-Point Reward Wheel 🎡',
-                      onPressed: () => _openRewardWheelDialog(),
-                      icon: Badge(
-                        isLabelVisible: (_isStudentOnlyDevice
-                                ? myRewardSpinsReady
-                                : teacherRewardReadyCount) >
-                            0,
-                        backgroundColor: const Color(0xFFD97706),
-                        label: Text(
-                          '${_isStudentOnlyDevice ? myRewardSpinsReady : teacherRewardReadyCount}',
-                        ),
-                        child: const Icon(
-                          Icons.casino_rounded,
-                          color: Color(0xFFD97706),
-                        ),
-                      ),
-                    ),
-                    compact: compactAppBar,
-                  ),
-                  // 5. Settings Icon (includes Switch Student Profile, Sync Now, Leaderboard & About)
-                  _wrapAppBarOrb(
-                    IconButton(
-                      tooltip: 'Settings',
-                      icon: const Icon(Icons.settings),
-                      onPressed: _openSettingsScreen,
-                    ),
-                    compact: compactAppBar,
-                  ),
-                  SizedBox(width: compactAppBar ? 2 : 4),
-                ],
               ),
         body: LiquidGlassBackdrop(
           baseColor: _bgColor,
@@ -22519,6 +23542,8 @@ class _Cube3DPainter extends CustomPainter {
 class _HomeHighlightCarousel extends StatefulWidget {
   final List<HomeworkAssignment> pendingHomeworks;
   final HomeworkAssignment? latestAnnouncement;
+  final bool soundEnabled;
+  final ValueChanged<bool> onToggleSound;
   final VoidCallback onOpenHomework;
   final void Function(HomeworkAssignment hw) onLaunchHomework;
   final VoidCallback onOpenAnnouncements;
@@ -22526,6 +23551,8 @@ class _HomeHighlightCarousel extends StatefulWidget {
   const _HomeHighlightCarousel({
     required this.pendingHomeworks,
     required this.latestAnnouncement,
+    required this.soundEnabled,
+    required this.onToggleSound,
     required this.onOpenHomework,
     required this.onLaunchHomework,
     required this.onOpenAnnouncements,
@@ -22536,17 +23563,27 @@ class _HomeHighlightCarousel extends StatefulWidget {
 }
 
 class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
-  static const int _kSlideCount = 4;
+  static const int _kSlideCount = 5;
   late final PageController _pageController;
   Timer? _autoTimer;
   int _currentPage = 0;
-  bool _soundEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(viewportFraction: 1.0);
     _startAutoScroll();
+    if (!widget.soundEnabled) {
+      unawaited(stopHighlightPreviewSound());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _HomeHighlightCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.soundEnabled) {
+      unawaited(stopHighlightPreviewSound());
+    }
   }
 
   void _startAutoScroll() {
@@ -22563,7 +23600,10 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
   }
 
   void _triggerSlideHighlightSound(int pageIndex) {
-    if (!_soundEnabled) return;
+    if (!widget.soundEnabled) {
+      unawaited(stopHighlightPreviewSound());
+      return;
+    }
     if (pageIndex == 1) {
       unawaited(playAppSoundEffect('highlight_library'));
     } else if (pageIndex == 2) {
@@ -22584,7 +23624,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
   @override
   Widget build(BuildContext context) {
     final isCompact = MediaQuery.sizeOf(context).width < 420;
-    final cardHeight = isCompact ? 176.0 : 196.0;
+    final cardHeight = isCompact ? 264.0 : 294.0;
     final pending = widget.pendingHomeworks;
     final nextHw = pending.isNotEmpty ? pending.first : null;
     final news = widget.latestAnnouncement;
@@ -22622,7 +23662,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
       // Slide 2: Upcoming App — Digital Library & Bookshop (Photorealistic Cover + Sound Preview)
       GestureDetector(
         onTap: () {
-          if (_soundEnabled) {
+          if (widget.soundEnabled) {
             unawaited(playAppSoundEffect('highlight_library'));
           }
         },
@@ -22710,8 +23750,9 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(999),
                   onTap: () {
-                    setState(() => _soundEnabled = !_soundEnabled);
-                    if (_soundEnabled) {
+                    final next = !widget.soundEnabled;
+                    widget.onToggleSound(next);
+                    if (next) {
                       unawaited(playAppSoundEffect('highlight_library'));
                     } else {
                       unawaited(stopHighlightPreviewSound());
@@ -22733,7 +23774,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _soundEnabled
+                          widget.soundEnabled
                               ? Icons.volume_up_rounded
                               : Icons.volume_off_rounded,
                           size: 14,
@@ -22741,7 +23782,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          _soundEnabled ? 'Sound On' : 'Muted',
+                          widget.soundEnabled ? 'Sound On' : 'Muted',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 10.5,
@@ -22761,7 +23802,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
       // Slide 3: Upcoming 3D Island Adventure Game Showcase (+ Sound Preview)
       GestureDetector(
         onTap: () {
-          if (_soundEnabled) {
+          if (widget.soundEnabled) {
             unawaited(playAppSoundEffect('highlight_island_rpg'));
           }
         },
@@ -22849,8 +23890,9 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(999),
                   onTap: () {
-                    setState(() => _soundEnabled = !_soundEnabled);
-                    if (_soundEnabled) {
+                    final next = !widget.soundEnabled;
+                    widget.onToggleSound(next);
+                    if (next) {
                       unawaited(playAppSoundEffect('highlight_island_rpg'));
                     } else {
                       unawaited(stopHighlightPreviewSound());
@@ -22872,7 +23914,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _soundEnabled
+                          widget.soundEnabled
                               ? Icons.volume_up_rounded
                               : Icons.volume_off_rounded,
                           size: 14,
@@ -22880,7 +23922,7 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          _soundEnabled ? 'Sound On' : 'Muted',
+                          widget.soundEnabled ? 'Sound On' : 'Muted',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 10.5,
@@ -22897,7 +23939,254 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
         ),
       ),
 
-      // Slide 4: Class News & Updates
+      // Slide 4: Upcoming Roblox Game — Roblox for Study
+      ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.asset(
+              'assets/rpg/roblox_for_study_cover.jpg',
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFF0F172A),
+                      Color(0xFF1D4ED8),
+                      Color(0xFF06B6D4),
+                    ],
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    Positioned(
+                      right: -14,
+                      top: -12,
+                      child: Transform.rotate(
+                        angle: 0.24,
+                        child: Container(
+                          width: 96,
+                          height: 96,
+                          decoration: BoxDecoration(
+                            color:
+                                const Color(0xFF38BDF8).withValues(alpha: 0.24),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.28),
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 46,
+                      bottom: -18,
+                      child: Transform.rotate(
+                        angle: -0.18,
+                        child: Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            color:
+                                const Color(0xFF34D399).withValues(alpha: 0.28),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.30),
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [
+                    const Color(0xFF090D1F).withValues(alpha: 0.90),
+                    const Color(0xFF1E1B4B).withValues(alpha: 0.52),
+                    const Color(0xFF0EA5E9).withValues(alpha: 0.20),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF06B6D4), Color(0xFF2563EB)],
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.35),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color:
+                              const Color(0xFF06B6D4).withValues(alpha: 0.45),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.sports_esports_rounded,
+                          size: 13,
+                          color: Colors.white,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          'UPCOMING GAME • ROBLOX',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.7,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Roblox for Study',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 21,
+                      letterSpacing: 0.2,
+                      shadows: [
+                        Shadow(
+                          color: Color(0x88000000),
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Explore the interactive Roblox campus, battle vocab obbies, and compete with classmates — coming soon!',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFFE2E8F0),
+                      fontSize: 13.5,
+                      height: 1.38,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF38BDF8).withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.view_in_ar_rounded,
+                          size: 14,
+                          color: Color(0xFF7DD3FC),
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          '3D Campus • Vocab Obbies • Class Battles',
+                          style: TextStyle(
+                            color: Color(0xFFE0F2FE),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: 10,
+              right: 10,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  final next = !widget.soundEnabled;
+                  widget.onToggleSound(next);
+                  if (!next) {
+                    unawaited(stopHighlightPreviewSound());
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.48),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        widget.soundEnabled
+                            ? Icons.volume_up_rounded
+                            : Icons.volume_off_rounded,
+                        size: 14,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        widget.soundEnabled ? 'Sound On' : 'Muted',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+
+      // Slide 5: Class News & Updates
       _buildGradientSlide(
         colors: const [Color(0xFF9A3412), Color(0xFFEA580C)],
         badge: 'CLASS NEWS & UPDATES',
