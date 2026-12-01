@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../utils/io_compat.dart';
+import '../utils/web_audio_bridge.dart';
 
 class VideoChallengeQuestion {
   final String modeBadge;
@@ -278,6 +279,8 @@ Future<void> _launchYouTubeExternally(
   try {
     if (onOpenExternalUrl != null) {
       launched = await onOpenExternalUrl(url);
+    } else if (kIsWeb) {
+      launched = webOpenExternalUrl(url);
     } else if (!kIsWeb && Platform.isWindows) {
       final safeUrl = url.replaceAll("'", "''");
       await Process.start(

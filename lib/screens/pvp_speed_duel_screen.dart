@@ -366,9 +366,10 @@ class _PvpSpeedDuelScreenState extends State<PvpSpeedDuelScreen>
       if (points >= 1000) 'pts_1000',
       if (points >= 500) 'pts_500',
       if (points >= 250) 'pts_250',
-      if (streakDays >= 7) 'streak_7',
-      if (streakDays >= 3) 'streak_3',
-      if (points > 0 || streakDays > 0 || result.isEmpty) 'first_step',
+      if (streakDays >= 30) 'streak_30',
+      if (streakDays >= 14) 'streak_14',
+      if (streakDays >= 7) 'streak_3',
+      if (points >= 250) 'pts_250',
     ];
     for (final id in autoUnlocked) {
       if (seen.contains(id)) continue;
@@ -383,7 +384,6 @@ class _PvpSpeedDuelScreenState extends State<PvpSpeedDuelScreen>
     // 3. Fill any remaining slots up to 3 with static locked badge silhouettes
     const fallbackPreviewIds = [
       'quiz_ace',
-      'blitz_master',
       'perfect_streak_5',
       'star_collector',
     ];
@@ -690,31 +690,31 @@ class _PvpSpeedDuelScreenState extends State<PvpSpeedDuelScreen>
         name: 'Sokha Chan',
         studentClass: '11A',
         gender: 'Female',
-        badges: ['first_step', 'quiz_ace', 'streak_3'],
+        badges: ['quiz_ace', 'streak_3', 'star_collector'],
       ),
       (
         name: 'Dara Kim',
         studentClass: '11B',
         gender: 'Male',
-        badges: ['first_step', 'blitz_master', 'pts_250'],
+        badges: ['pts_250', 'streak_3', 'star_collector'],
       ),
       (
         name: 'Sreypov Meas',
         studentClass: '11A',
         gender: 'Female',
-        badges: ['first_step', 'perfect_streak_5', 'streak_7'],
+        badges: ['perfect_streak_5', 'streak_14', 'best_reader'],
       ),
       (
         name: 'Vichea Sok',
         studentClass: '11C',
         gender: 'Male',
-        badges: ['first_step', 'pts_500', 'homework_hero'],
+        badges: ['pts_500', 'homework_hero', 'top_gamer'],
       ),
       (
         name: 'Bopha Chhim',
         studentClass: '11B',
         gender: 'Female',
-        badges: ['first_step', 'star_collector', 'quiz_ace'],
+        badges: ['star_collector', 'quiz_ace', 'top_tester'],
       ),
     ];
 

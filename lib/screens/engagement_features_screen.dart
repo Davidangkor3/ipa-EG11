@@ -123,25 +123,25 @@ class MilestoneBadgeDefinition {
 
 const List<MilestoneBadgeDefinition> kMilestoneBadgeDefinitions = [
   MilestoneBadgeDefinition(
-    id: 'first_step',
-    title: 'First Step',
-    emoji: '🌱',
-    description: 'Finish 1 activity',
-    color: Color(0xFF16A34A),
-  ),
-  MilestoneBadgeDefinition(
     id: 'streak_3',
-    title: '3-Day Streak',
+    title: '7-Day Streak',
     emoji: '🔥',
-    description: 'Study 3 days in a row',
+    description: 'Study 7 days in a row',
     color: Color(0xFFEA580C),
   ),
   MilestoneBadgeDefinition(
-    id: 'streak_7',
-    title: '7-Day Scholar',
-    emoji: '⚡',
-    description: 'Study 7 days in a row',
-    color: Color(0xFFD97706),
+    id: 'streak_14',
+    title: '14-Day Blaze',
+    emoji: '🔥',
+    description: 'Study 14 days in a row',
+    color: Color(0xFFF97316),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'streak_30',
+    title: '30-Day Inferno',
+    emoji: '🔥',
+    description: 'Study 1 full month straight',
+    color: Color(0xFFDC2626),
   ),
   MilestoneBadgeDefinition(
     id: 'pts_250',
@@ -172,18 +172,18 @@ const List<MilestoneBadgeDefinition> kMilestoneBadgeDefinitions = [
     color: Color(0xFFDB2777),
   ),
   MilestoneBadgeDefinition(
-    id: 'blitz_master',
-    title: 'Word Blitz',
-    emoji: '🚀',
-    description: 'Finish 1 Word Blitz',
-    color: Color(0xFF0D9488),
-  ),
-  MilestoneBadgeDefinition(
     id: 'homework_hero',
     title: 'Homework Star',
     emoji: '📝',
-    description: 'Submit 3 homeworks',
+    description: 'Submit 5 homeworks',
     color: Color(0xFF4F46E5),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'homework_iron_3m',
+    title: '3-Month Iron HW',
+    emoji: '⚡',
+    description: '0 missed homeworks (3 months)',
+    color: Color(0xFFD97706),
   ),
   MilestoneBadgeDefinition(
     id: 'star_collector',
@@ -227,7 +227,79 @@ const List<MilestoneBadgeDefinition> kMilestoneBadgeDefinitions = [
     description: '15× 1st-try 100% streak',
     color: Color(0xFFEF4444),
   ),
+  MilestoneBadgeDefinition(
+    id: 'top_of_month',
+    title: 'Top of Month',
+    emoji: '👑',
+    description: 'Live #1 Gold Crown (Month)',
+    color: Color(0xFFF59E0B),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'top_student_week',
+    title: 'Top of Week',
+    emoji: '🥈',
+    description: 'Live #1 Silver Crown (Week)',
+    color: Color(0xFF94A3B8),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'best_reader',
+    title: 'Best Reader',
+    emoji: '📖',
+    description: 'Live #1 Read Aloud rank',
+    color: Color(0xFF0EA5E9),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'top_gamer',
+    title: 'Top Gamer',
+    emoji: '🎮',
+    description: 'Live #1 Game score',
+    color: Color(0xFF8B5CF6),
+  ),
+  MilestoneBadgeDefinition(
+    id: 'top_tester',
+    title: 'Top Tester',
+    emoji: '📝',
+    description: 'Live #1 Test score',
+    color: Color(0xFF10B981),
+  ),
 ];
+
+/// Live King-of-the-Hill crown badge IDs that dynamically transfer to whoever
+/// holds #1 in the class (and automatically remove if a classmate passes them!).
+const Set<String> kDynamicLeaderCrownBadgeIds = {
+  'top_of_month',
+  'top_student_week',
+  'best_reader',
+  'top_gamer',
+  'top_tester',
+};
+
+/// Maps each milestone badge ID to its photorealistic 3D emblem asset path.
+String badgeAssetPathForId(String badgeId) {
+  final clean = badgeId.trim();
+  if (clean.isEmpty) return '';
+  if (clean == 'streak_14' || clean == 'streak_30') {
+    return 'assets/badges/badge_streak_3.jpg';
+  }
+  if (clean == 'homework_iron_3m') {
+    return 'assets/badges/badge_streak_7.jpg';
+  }
+  return 'assets/badges/badge_$clean.jpg';
+}
+
+/// Returns fire evolution tier for streak badges: 1 (7d), 2 (14d stronger blaze), 3 (30d enormous inferno), else 0.
+int fireStreakTierForBadgeId(String badgeId) {
+  switch (badgeId.trim()) {
+    case 'streak_3':
+      return 1;
+    case 'streak_14':
+      return 2;
+    case 'streak_30':
+      return 3;
+    default:
+      return 0;
+  }
+}
 
 /// Returns 1 (5×), 2 (10×), or 3 (15×) for evolving first-attempt perfection badges, else 0.
 int perfectStreakTierForBadgeId(String badgeId) {
@@ -290,43 +362,78 @@ class _EvolvingPerfectStreakBadgeWidgetState
   @override
   Widget build(BuildContext context) {
     final streakNum = widget.tier >= 3 ? '15' : (widget.tier == 2 ? '10' : '5');
+    final badgeId = widget.tier >= 3
+        ? 'perfect_streak_15'
+        : (widget.tier == 2 ? 'perfect_streak_10' : 'perfect_streak_5');
+    final accent = widget.tier >= 3
+        ? const Color(0xFFEF4444)
+        : (widget.tier == 2
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF38BDF8));
     return SizedBox(
       width: widget.size,
       height: widget.size,
       child: AnimatedBuilder(
         animation: _ctrl,
         builder: (context, _) {
-          return CustomPaint(
-            painter: _EvolvingStreakBadgePainter(
-              tier: widget.tier,
-              t: widget.locked ? 0.0 : _ctrl.value,
-              locked: widget.locked,
-            ),
-            child: Center(
-              child: Text(
-                streakNum,
-                style: TextStyle(
-                  fontSize: widget.size * 0.31,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.white,
-                  letterSpacing: -0.5,
-                  shadows: [
-                    Shadow(
-                      color: widget.tier >= 3
-                          ? const Color(0xFFEF4444)
-                          : (widget.tier == 2
-                              ? const Color(0xFFF59E0B)
-                              : const Color(0xFF38BDF8)),
-                      blurRadius: 8,
+          final t = widget.locked ? 0.0 : _ctrl.value;
+          final pulse = widget.locked ? 1.0 : (1.0 + 0.035 * sin(t * 2 * pi));
+          return Transform.scale(
+            scale: pulse,
+            child: Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.center,
+              children: [
+                // Photorealistic 3D crest when asset is bundled, else procedural shield fallback.
+                ClipOval(
+                  child: Image.asset(
+                    badgeAssetPathForId(badgeId),
+                    width: widget.size,
+                    height: widget.size,
+                    fit: BoxFit.cover,
+                    filterQuality: FilterQuality.high,
+                    errorBuilder: (_, __, ___) => CustomPaint(
+                      painter: _EvolvingStreakBadgePainter(
+                        tier: widget.tier,
+                        t: t,
+                        locked: widget.locked,
+                      ),
                     ),
-                    const Shadow(
-                      color: Colors.black,
-                      offset: Offset(0, 1.5),
-                      blurRadius: 3,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                // Live 60fps flying energy arrow + impact shockwave + specular sheen overlay!
+                if (!widget.locked)
+                  IgnorePointer(
+                    child: ClipOval(
+                      child: CustomPaint(
+                        painter: _PhotorealisticBadgeSheenPainter(
+                          t: t,
+                          accent: accent,
+                          showArrowStrike: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                Center(
+                  child: Text(
+                    streakNum,
+                    style: TextStyle(
+                      fontSize: widget.size * 0.31,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                      letterSpacing: -0.5,
+                      shadows: [
+                        Shadow(color: accent, blurRadius: 10),
+                        const Shadow(
+                          color: Colors.black,
+                          offset: Offset(0, 1.8),
+                          blurRadius: 4,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           );
         },
@@ -588,6 +695,10 @@ class _AnimatedBadgeEmblemWidgetState extends State<AnimatedBadgeEmblemWidget>
   @override
   Widget build(BuildContext context) {
     final streakTier = perfectStreakTierForBadgeId(widget.badge.id);
+    final fireTier = fireStreakTierForBadgeId(widget.badge.id);
+    final isStrongBlaze = fireTier >= 2;
+    final isEnormousInferno = fireTier >= 3;
+    final assetPath = badgeAssetPathForId(widget.badge.id);
     final Widget core = streakTier > 0
         ? EvolvingPerfectStreakBadgeWidget(
             tier: streakTier,
@@ -598,45 +709,252 @@ class _AnimatedBadgeEmblemWidgetState extends State<AnimatedBadgeEmblemWidget>
             animation: _ctrl,
             builder: (context, child) {
               final v = widget.unlocked ? _ctrl.value : 0.0;
-              final dy = widget.unlocked ? sin(v * 2 * pi) * 2.5 : 0.0;
-              final scale = widget.unlocked ? 1.0 + 0.05 * sin(v * 2 * pi) : 1.0;
+              final dy = widget.unlocked
+                  ? sin(v * 2 * pi) *
+                      (isEnormousInferno ? 3.2 : (isStrongBlaze ? 2.7 : 2.2))
+                  : 0.0;
+              final scale = widget.unlocked
+                  ? 1.0 +
+                      (isEnormousInferno
+                              ? 0.08
+                              : (isStrongBlaze ? 0.06 : 0.045)) *
+                          sin(v * 2 * pi)
+                  : 1.0;
               return Transform.translate(
                 offset: Offset(0, dy),
                 child: Transform.scale(
                   scale: scale,
-                  child: Container(
-                    width: widget.size,
-                    height: widget.size,
+                  child: Stack(
+                    clipBehavior: Clip.none,
                     alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          widget.badge.color.withValues(alpha: 0.32),
-                          const Color(0xFF0F172A),
-                        ],
-                      ),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: widget.badge.color,
-                        width: 2.2,
-                      ),
-                      boxShadow: widget.unlocked
-                          ? [
-                              BoxShadow(
-                                color: widget.badge.color.withValues(
-                                  alpha: 0.35 + 0.20 * sin(v * 2 * pi),
-                                ),
-                                blurRadius: 12,
+                    children: [
+                      // Outer enormous roaring flame tongues for 30-Day Inferno (1 Month!)
+                      if (isEnormousInferno)
+                        Positioned(
+                          left: -widget.size * 0.14,
+                          right: -widget.size * 0.14,
+                          top: -widget.size * 0.22,
+                          bottom: -widget.size * 0.10,
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              painter: _EnormousOuterInfernoPainter(
+                                t: widget.unlocked ? v : 0.25,
+                                animated: widget.unlocked,
                               ),
-                            ]
-                          : null,
-                    ),
-                    child: Text(
-                      widget.badge.emoji,
-                      style: TextStyle(fontSize: widget.size * 0.48),
-                    ),
+                            ),
+                          ),
+                        ),
+                      Container(
+                        width: widget.size,
+                        height: widget.size,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              widget.badge.color.withValues(alpha: 0.34),
+                              const Color(0xFF070B14),
+                            ],
+                          ),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isEnormousInferno
+                                ? const Color(0xFFFEF08A)
+                                : (isStrongBlaze
+                                    ? const Color(0xFFFACC15)
+                                    : widget.badge.color
+                                        .withValues(alpha: 0.92)),
+                            width: isEnormousInferno
+                                ? 3.2
+                                : (isStrongBlaze ? 2.6 : 2.0),
+                          ),
+                          boxShadow: widget.unlocked
+                              ? [
+                                  BoxShadow(
+                                    color: (isEnormousInferno
+                                            ? const Color(0xFFFF2A00)
+                                            : (isStrongBlaze
+                                                ? const Color(0xFFFF5722)
+                                                : widget.badge.color))
+                                        .withValues(
+                                      alpha: (isEnormousInferno
+                                              ? 0.80
+                                              : (isStrongBlaze ? 0.62 : 0.40)) +
+                                          0.18 * sin(v * 2 * pi),
+                                    ),
+                                    blurRadius: isEnormousInferno
+                                        ? 28
+                                        : (isStrongBlaze ? 20 : 14),
+                                    spreadRadius: isEnormousInferno
+                                        ? 4.0
+                                        : (isStrongBlaze ? 2.0 : 0),
+                                  ),
+                                  if (isStrongBlaze)
+                                    BoxShadow(
+                                      color: const Color(0xFFFACC15).withValues(
+                                        alpha: (isEnormousInferno ? 0.65 : 0.42) +
+                                            0.22 * cos(v * 2 * pi),
+                                      ),
+                                      blurRadius: isEnormousInferno ? 18 : 12,
+                                    ),
+                                ]
+                              : (isStrongBlaze
+                                  ? [
+                                      BoxShadow(
+                                        color: (isEnormousInferno
+                                                ? const Color(0xFFFF2A00)
+                                                : const Color(0xFFFF5722))
+                                            .withValues(
+                                          alpha: isEnormousInferno ? 0.55 : 0.35,
+                                        ),
+                                        blurRadius:
+                                            isEnormousInferno ? 18 : 12,
+                                      ),
+                                    ]
+                                  : null),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          alignment: Alignment.center,
+                          children: [
+                            if (assetPath.isNotEmpty)
+                              ColorFiltered(
+                                colorFilter: isEnormousInferno
+                                    ? const ColorFilter.matrix(<double>[
+                                        1.42, 0.14, 0.0, 0.0, 24.0,
+                                        0.08, 1.22, 0.0, 0.0, 12.0,
+                                        0.0, 0.0, 0.85, 0.0, 0.0,
+                                        0.0, 0.0, 0.0, 1.0, 0.0,
+                                      ])
+                                    : (isStrongBlaze
+                                        ? const ColorFilter.matrix(<double>[
+                                            1.24, 0.08, 0.0, 0.0, 14.0,
+                                            0.04, 1.12, 0.0, 0.0, 6.0,
+                                            0.0, 0.0, 0.92, 0.0, 0.0,
+                                            0.0, 0.0, 0.0, 1.0, 0.0,
+                                          ])
+                                        : const ColorFilter.mode(
+                                            Colors.transparent,
+                                            BlendMode.dst,
+                                          )),
+                                child: Image.asset(
+                                  assetPath,
+                                  fit: BoxFit.cover,
+                                  filterQuality: FilterQuality.high,
+                                  errorBuilder: (_, __, ___) => Center(
+                                    child: Text(
+                                      widget.badge.emoji,
+                                      style: TextStyle(
+                                          fontSize: widget.size * 0.48),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else
+                              Center(
+                                child: Text(
+                                  widget.badge.emoji,
+                                  style:
+                                      TextStyle(fontSize: widget.size * 0.48),
+                                ),
+                              ),
+                            if (widget.unlocked || isStrongBlaze)
+                              IgnorePointer(
+                                child: CustomPaint(
+                                  painter: _PhotorealisticBadgeSheenPainter(
+                                    t: v,
+                                    accent: widget.badge.color,
+                                    showArrowStrike: false,
+                                    fireIntensity:
+                                        fireTier >= 2 ? fireTier : 0,
+                                  ),
+                                ),
+                              ),
+                            if (fireTier > 0)
+                              Positioned(
+                                bottom: widget.size * 0.04,
+                                child: Container(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: widget.size * 0.10,
+                                    vertical: widget.size * 0.018,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: isEnormousInferno
+                                          ? const [
+                                              Color(0xFF991B1B),
+                                              Color(0xFFEF4444),
+                                              Color(0xFFFACC15),
+                                            ]
+                                          : (isStrongBlaze
+                                              ? const [
+                                                  Color(0xFFDC2626),
+                                                  Color(0xFFF59E0B),
+                                                ]
+                                              : const [
+                                                  Color(0xFF9A3412),
+                                                  Color(0xFFEA580C),
+                                                ]),
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: const Color(0xFFFEF08A),
+                                      width: isEnormousInferno ? 1.3 : 0.9,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    fireTier >= 3
+                                        ? '30D'
+                                        : (fireTier == 2 ? '14D' : '7D'),
+                                    style: TextStyle(
+                                      fontSize: (widget.size * 0.15)
+                                          .clamp(8.0, 21.0),
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.white,
+                                      height: 1.05,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (widget.badge.id == 'homework_iron_3m')
+                              Positioned(
+                                bottom: widget.size * 0.04,
+                                child: Container(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: widget.size * 0.10,
+                                    vertical: widget.size * 0.018,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [
+                                        Color(0xFF1D4ED8),
+                                        Color(0xFF0EA5E9),
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: const Color(0xFFFDE047),
+                                      width: 1.2,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '3M ★',
+                                    style: TextStyle(
+                                      fontSize: (widget.size * 0.145)
+                                          .clamp(8.0, 20.0),
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.white,
+                                      height: 1.05,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               );
@@ -678,6 +996,201 @@ class _AnimatedBadgeEmblemWidgetState extends State<AnimatedBadgeEmblemWidget>
   }
 }
 
+/// Live 60fps specular metallic sweep + energy sparks + optional flying arrow strike
+/// rendered cleanly over photorealistic 3D badge emblems when unlocked.
+class _PhotorealisticBadgeSheenPainter extends CustomPainter {
+  final double t;
+  final Color accent;
+  final bool showArrowStrike;
+  final int fireIntensity; // 0=none, 2=14d strong blaze, 3=30d enormous inferno
+
+  const _PhotorealisticBadgeSheenPainter({
+    required this.t,
+    required this.accent,
+    this.showArrowStrike = false,
+    this.fireIntensity = 0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    // 0. Intense blazing fire corona + rising molten embers for 14D Blaze & 30D Inferno!
+    if (fireIntensity >= 2) {
+      final isInferno = fireIntensity >= 3;
+      final heatGlow = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFFFFF7ED).withValues(
+              alpha: (isInferno ? 0.34 : 0.20) + 0.16 * sin(t * 2 * pi),
+            ),
+            (isInferno ? const Color(0xFFFF2A00) : const Color(0xFFFF6B00))
+                .withValues(
+              alpha: (isInferno ? 0.46 : 0.32) + 0.18 * cos(t * 2 * pi),
+            ),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.58, 1.0],
+        ).createShader(Rect.fromCircle(center: c, radius: size.width * 0.56));
+      canvas.drawCircle(c, size.width * 0.56, heatGlow);
+
+      final emberCount = isInferno ? 18 : 10;
+      for (int i = 0; i < emberCount; i++) {
+        final phase = (t * (isInferno ? 2.6 : 2.0) + i * 0.13) % 1.0;
+        final x = size.width * (0.14 + ((i * 0.37) % 0.72)) +
+            sin((phase + i) * 2 * pi) * size.width * 0.05;
+        final y = size.height * (0.90 - phase * 0.80);
+        final alpha = (sin(phase * pi) * 0.96).clamp(0.0, 1.0);
+        canvas.drawCircle(
+          Offset(x, y),
+          size.width * ((isInferno ? 0.028 : 0.022) + (i % 3) * 0.012),
+          Paint()
+            ..color = (i % 3 == 0
+                    ? const Color(0xFFFEF08A)
+                    : (i % 3 == 1
+                        ? const Color(0xFFFF6B00)
+                        : const Color(0xFFFF2A00)))
+                .withValues(alpha: alpha)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8),
+        );
+      }
+    }
+    // 1. Diagonal mirror-specular light sweep across real metal/gemstone surfaces
+    final sheenX = -size.width * 0.55 + t * size.width * 2.1;
+    final sheenPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Colors.transparent,
+          Colors.white.withValues(alpha: 0.34),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromLTWH(sheenX, 0, size.width * 0.38, size.height));
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), sheenPaint);
+
+    // 2. Orbiting micro-glint sparks along metallic bevel rim
+    for (int i = 0; i < 3; i++) {
+      final angle = t * 2 * pi + i * (2 * pi / 3);
+      final r = size.width * 0.43;
+      final pt = Offset(c.dx + cos(angle) * r, c.dy + sin(angle) * r);
+      final alpha = (0.45 + 0.45 * sin((t + i * 0.33) * 2 * pi)).clamp(0.0, 1.0);
+      canvas.drawCircle(
+        pt,
+        size.width * 0.032,
+        Paint()
+          ..color = Colors.white.withValues(alpha: alpha)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
+      );
+    }
+
+    // 3. Flying energy arrow strike + shockwave for 5x / 10x / 15x perfection crests
+    if (showArrowStrike) {
+      final arrowProgress = (t * 1.45).clamp(0.0, 1.0);
+      final impactPhase = ((t - 0.56) / 0.30).clamp(0.0, 1.0);
+      if (arrowProgress < 0.88) {
+        final start = Offset(size.width * 0.08, size.height * 0.88);
+        final end = Offset(size.width * 0.90, size.height * 0.12);
+        final tip = Offset.lerp(start, end, arrowProgress)!;
+        final tail =
+            Offset.lerp(start, end, (arrowProgress - 0.28).clamp(0.0, 1.0))!;
+        canvas.drawLine(
+          tail,
+          tip,
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.92)
+            ..strokeWidth = size.width * 0.042
+            ..strokeCap = StrokeCap.round
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+        );
+      }
+      if (impactPhase > 0.0 && impactPhase < 1.0) {
+        canvas.drawCircle(
+          c,
+          size.width * (0.16 + impactPhase * 0.34),
+          Paint()
+            ..color = accent.withValues(alpha: (1.0 - impactPhase) * 0.80)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = size.width * 0.036,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PhotorealisticBadgeSheenPainter old) =>
+      old.t != t ||
+      old.accent != accent ||
+      old.showArrowStrike != showArrowStrike ||
+      old.fireIntensity != fireIntensity;
+}
+
+/// Enormous roaring outer flame tongues bursting beyond the circular badge rim
+/// exclusively for the 30-Day Inferno (1 full month straight) badge!
+class _EnormousOuterInfernoPainter extends CustomPainter {
+  final double t;
+  final bool animated;
+
+  const _EnormousOuterInfernoPainter({
+    required this.t,
+    required this.animated,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height * 0.56;
+    final baseR = size.width * 0.42;
+
+    // 1. Massive fiery heat halo
+    final halo = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          const Color(0xFFFF4500).withValues(alpha: 0.55),
+          const Color(0xFFDC2626).withValues(alpha: 0.25),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: size.width * 0.56));
+    canvas.drawCircle(Offset(cx, cy), size.width * 0.56, halo);
+
+    // 2. Sculpted flickering outer fire tongues rising around and above the badge
+    const tongues = 9;
+    for (int i = 0; i < tongues; i++) {
+      final frac = i / (tongues - 1);
+      final angle = -pi * 0.92 + frac * pi * 0.84;
+      final flicker = animated ? sin((t * 4 * pi) + i * 1.4) : 0.0;
+      final tongueLen = size.height * (0.24 + (1.0 - (frac - 0.5).abs() * 1.4) * 0.20 + flicker * 0.045);
+      final base = Offset(cx + cos(angle) * baseR * 0.72, cy + sin(angle) * baseR * 0.72);
+      final tip = Offset(
+        base.dx + cos(angle) * tongueLen * 0.45 + flicker * 3.0,
+        base.dy - tongueLen,
+      );
+      final left = Offset(base.dx - size.width * 0.08, base.dy);
+      final right = Offset(base.dx + size.width * 0.08, base.dy);
+      final path = Path()
+        ..moveTo(left.dx, left.dy)
+        ..quadraticBezierTo(base.dx - 4, (base.dy + tip.dy) / 2, tip.dx, tip.dy)
+        ..quadraticBezierTo(base.dx + 4, (base.dy + tip.dy) / 2, right.dx, right.dy)
+        ..close();
+      final paint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: [
+            const Color(0xFFFEF08A).withValues(alpha: 0.85),
+            const Color(0xFFFF6B00).withValues(alpha: 0.75),
+            const Color(0xFFDC2626).withValues(alpha: 0.12),
+          ],
+        ).createShader(Rect.fromPoints(left, tip))
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5);
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EnormousOuterInfernoPainter old) =>
+      old.t != t || old.animated != animated;
+}
+
 // ============================================================================
 // 3. MILESTONE BADGES & DIGITAL STICKERS COLLECTION DIALOG (3-IN-A-ROW GALLERY)
 // ============================================================================
@@ -705,11 +1218,9 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final unlockedSet = unlockedBadges.map((e) => e.trim()).toSet();
     // Auto-recognize points & streak milestones dynamically as well
-    if (totalPoints > 0 || streakDays > 0) {
-      unlockedSet.add('first_step');
-    }
-    if (streakDays >= 3) unlockedSet.add('streak_3');
-    if (streakDays >= 7) unlockedSet.add('streak_7');
+    if (streakDays >= 7) unlockedSet.add('streak_3');
+    if (streakDays >= 14) unlockedSet.add('streak_14');
+    if (streakDays >= 30) unlockedSet.add('streak_30');
     if (totalPoints >= 250) unlockedSet.add('pts_250');
     if (totalPoints >= 500) unlockedSet.add('pts_500');
     if (totalPoints >= 1000) unlockedSet.add('pts_1000');
@@ -827,12 +1338,11 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                       ),
                     ),
                     SliverGrid(
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        childAspectRatio: 0.76,
-                        crossAxisSpacing: 8,
-                        mainAxisSpacing: 8,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        childAspectRatio: isNarrow ? 0.82 : 0.88,
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 10,
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (ctx, i) {
@@ -841,7 +1351,7 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                           final isEquipped =
                               equippedBadgeIds.contains(badge.id);
                           return InkWell(
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(18),
                             onTap: (equipSlotNumber != null &&
                                     onEquipBadge != null)
                                 ? () {
@@ -860,11 +1370,71 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                                     onEquipBadge!(badge.id);
                                     Navigator.of(context).pop();
                                   }
-                                : null,
+                                : () {
+                                    showDialog<void>(
+                                      context: context,
+                                      builder: (previewCtx) => Dialog(
+                                        backgroundColor: const Color(0xFF0A0F1D),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(24),
+                                          side: BorderSide(
+                                            color: badge.color
+                                                .withValues(alpha: 0.75),
+                                            width: 1.8,
+                                          ),
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(22),
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              AnimatedBadgeEmblemWidget(
+                                                badge: badge,
+                                                unlocked: isUnlocked,
+                                                size: 196,
+                                              ),
+                                              const SizedBox(height: 16),
+                                              Text(
+                                                badge.title,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                  fontSize: 20,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                isUnlocked
+                                                    ? 'UNLOCKED • ${badge.description}'
+                                                    : 'LOCKED • ${badge.description}',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isUnlocked
+                                                      ? const Color(0xFFFDE047)
+                                                      : const Color(0xFFCBD5E1),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 16),
+                                              FilledButton(
+                                                onPressed: () =>
+                                                    Navigator.of(previewCtx)
+                                                        .pop(),
+                                                child: const Text('Close'),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
+                                horizontal: 10,
+                                vertical: 10,
                               ),
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
@@ -872,23 +1442,23 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                                   end: Alignment.bottomCenter,
                                   colors: isUnlocked
                                       ? [
-                                          badge.color.withValues(alpha: 0.22),
-                                          const Color(0xFF0F172A),
+                                          badge.color.withValues(alpha: 0.24),
+                                          const Color(0xFF0B1020),
                                         ]
                                       : [
                                           badge.color.withValues(alpha: 0.10),
-                                          const Color(0xFF1E293B),
+                                          const Color(0xFF141B2D),
                                         ],
                                 ),
-                                borderRadius: BorderRadius.circular(16),
+                                borderRadius: BorderRadius.circular(18),
                                 border: Border.all(
                                   color: isEquipped
                                       ? const Color(0xFFFACC15)
                                       : (isUnlocked
                                           ? badge.color
                                           : badge.color
-                                              .withValues(alpha: 0.42)),
-                                  width: isEquipped ? 2.4 : 1.4,
+                                              .withValues(alpha: 0.45)),
+                                  width: isEquipped ? 2.5 : 1.5,
                                 ),
                               ),
                               child: Column(
@@ -897,9 +1467,9 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                                   AnimatedBadgeEmblemWidget(
                                     badge: badge,
                                     unlocked: isUnlocked,
-                                    size: isNarrow ? 50 : 58,
+                                    size: isNarrow ? 92 : 106,
                                   ),
-                                  const SizedBox(height: 6),
+                                  const SizedBox(height: 8),
                                   Text(
                                     badge.title,
                                     textAlign: TextAlign.center,
@@ -907,11 +1477,11 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w900,
-                                      fontSize: 11.5,
+                                      fontSize: 13,
                                       color: Colors.white,
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 3),
                                   Text(
                                     isEquipped
                                         ? '✓ EQUIPPED'
@@ -920,11 +1490,11 @@ class MilestoneBadgesAndStickersDialog extends StatelessWidget {
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 9.5,
+                                      fontSize: 10.5,
                                       fontWeight: isEquipped
                                           ? FontWeight.w900
                                           : FontWeight.w600,
-                                      height: 1.15,
+                                      height: 1.18,
                                       color: isEquipped
                                           ? const Color(0xFFFDE047)
                                           : const Color(0xFFCBD5E1),

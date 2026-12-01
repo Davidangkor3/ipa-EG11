@@ -4,7 +4,8 @@ import 'appearance_settings_screen.dart';
 import 'student_profile_screen.dart';
 import '../widgets/liquid_glass_ui.dart';
 
-import '../main.dart' show VoiceRecognitionMode, kBgColorOptions;
+import '../main.dart'
+    show VoiceRecognitionMode, kBgColorOptions, normalizeVoiceMode;
 
 /// Dedicated full-page Settings screen replacing the legacy popup AlertDialog.
 /// Every toggle, dropdown, and action updates both local state and the parent
@@ -588,16 +589,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         const voiceModes = <({VoiceRecognitionMode mode, String label})>[
           (
-            mode: VoiceRecognitionMode.combined,
-            label: 'Online & Offline Combined',
-          ),
-          (
             mode: VoiceRecognitionMode.online,
-            label: 'Online Recognition',
+            label: 'Online',
           ),
           (
             mode: VoiceRecognitionMode.offline,
-            label: 'Offline Recognition',
+            label: 'Offline',
           ),
         ];
 
@@ -717,73 +714,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ],
                               ),
                               onTap: () => _handleSwitchStudentProfile(context),
-                            ),
-                          ),
-                          _buildActionTileCard(
-                            activeTheme: activeTheme,
-                            classicBg: const Color(0xFFECFDF5),
-                            classicBorder: Colors.green.shade200,
-                            glassBorder:
-                                const Color(0xFF10B981).withValues(alpha: 0.30),
-                            margin: const EdgeInsets.only(bottom: 10),
-                            child: ListTile(
-                              key: const ValueKey(
-                                'settings_add_new_profile_tile',
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 4,
-                              ),
-                              leading: CircleAvatar(
-                                backgroundColor: Colors.green.shade100,
-                                child: Icon(
-                                  Icons.person_add_alt_1_rounded,
-                                  color: Colors.green.shade800,
-                                ),
-                              ),
-                              title: Text(
-                                'Add New Profile',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 14,
-                                  color: primaryTextColor,
-                                ),
-                              ),
-                              subtitle: widget.isStudentOnlyDevice
-                                  ? Text(
-                                      'Teacher code required',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color:
-                                            activeTheme == AppVisualTheme.khmer
-                                                ? const Color(0xFF92400E)
-                                                : const Color(0xFF475569),
-                                      ),
-                                    )
-                                  : null,
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (widget.isStudentOnlyDevice) ...[
-                                    Icon(
-                                      Icons.lock_outline_rounded,
-                                      size: 16,
-                                      color: activeTheme == AppVisualTheme.khmer
-                                          ? const Color(0xFF92400E)
-                                          : const Color(0xFF64748B),
-                                    ),
-                                    const SizedBox(width: 4),
-                                  ],
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    color: activeTheme == AppVisualTheme.khmer
-                                        ? const Color(0xFF92400E)
-                                        : Colors.green.shade700,
-                                  ),
-                                ],
-                              ),
-                              onTap: () => _handleAddNewStudentProfile(context),
                             ),
                           ),
                           _buildActionTileCard(
@@ -1094,8 +1024,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           const SizedBox(height: 12),
                           DropdownButtonFormField<VoiceRecognitionMode>(
-                            key: ValueKey('voice_${_voiceMode.name}'),
-                            initialValue: _voiceMode,
+                            key: ValueKey('voice_${normalizeVoiceMode(_voiceMode).name}'),
+                            initialValue: normalizeVoiceMode(_voiceMode),
                             isExpanded: true,
                             itemHeight: null,
                             style: dropdownTextStyle,
@@ -1395,9 +1325,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 _buildAboutMetaChip(
                                   activeTheme: activeTheme,
-                                  icon: Icons.calendar_today_rounded,
+                                  icon: Icons.copyright_rounded,
                                   text:
-                                      'Year Created: ${widget.yearCreatedLabel}',
+                                      'Copyright © ${widget.yearCreatedLabel}',
                                 ),
                               ],
                             ),

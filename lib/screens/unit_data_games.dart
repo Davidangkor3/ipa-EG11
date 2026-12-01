@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../models/unit_seed_bundle.dart';
+import '../utils/app_logic_helpers.dart';
 export '../models/unit_seed_bundle.dart';
 
 /// Builds the appropriate data-driven game screen for a [UnitDataGameSpec]
@@ -1175,6 +1177,7 @@ class _ThemedListenButton extends StatelessWidget {
 }
 
 const int _kMaxWrongAttempts = 3;
+const Duration _kCorrectAutoAdvanceDelay = Duration(milliseconds: 1400);
 
 String _retryAttemptHeadline(int wrongAttempts) {
   return '✗ Incorrect (Attempt $wrongAttempts/$_kMaxWrongAttempts) — Try again! (0 pts on retry)';
@@ -1186,12 +1189,14 @@ String _firstAttemptOnlySuffix(int wrongAttempts) {
 
 class _ThemedFeedbackBanner extends StatelessWidget {
   final bool isCorrect;
+  final bool isFinalWrong;
   final String headline;
   final String? detail;
   final _GameVisualTheme theme;
 
   const _ThemedFeedbackBanner({
     required this.isCorrect,
+    this.isFinalWrong = false,
     required this.headline,
     this.detail,
     required this.theme,
@@ -1202,14 +1207,26 @@ class _ThemedFeedbackBanner extends StatelessWidget {
     final bg = theme.isDarkSurface
         ? (isCorrect
             ? const Color(0xFF064E3B)
-            : const Color(0xFF7C2D12))
-        : (isCorrect ? Colors.green.shade50 : Colors.orange.shade50);
+            : (isFinalWrong
+                ? const Color(0xFF7F1D1D)
+                : const Color(0xFF7C2D12)))
+        : (isCorrect
+            ? Colors.green.shade50
+            : (isFinalWrong ? Colors.red.shade50 : Colors.orange.shade50));
     final border = theme.isDarkSurface
-        ? (isCorrect ? const Color(0xFF34D399) : const Color(0xFFFB923C))
-        : (isCorrect ? Colors.green.shade400 : Colors.orange.shade400);
+        ? (isCorrect
+            ? const Color(0xFF34D399)
+            : (isFinalWrong
+                ? const Color(0xFFF87171)
+                : const Color(0xFFFB923C)))
+        : (isCorrect
+            ? Colors.green.shade400
+            : (isFinalWrong ? Colors.red.shade400 : Colors.orange.shade400));
     final fg = theme.isDarkSurface
         ? Colors.white
-        : (isCorrect ? Colors.green.shade900 : Colors.orange.shade900);
+        : (isCorrect
+            ? Colors.green.shade900
+            : (isFinalWrong ? Colors.red.shade900 : Colors.orange.shade900));
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 220),
@@ -1749,6 +1766,7 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
   String? _feedbackDetail;
   bool _isCorrectFeedback = false;
   bool _isCompleted = false;
+  Timer? _autoAdvanceTimer;
 
   @override
   void initState() {
@@ -1759,7 +1777,19 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
     _resetGame();
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
+
   void _resetGame() {
+    _cancelAutoAdvanceTimer();
     _queue = List<SorterItem>.from(widget.spec.items);
     if (widget.spec.shuffleItems) {
       _queue.shuffle();
@@ -1812,6 +1842,7 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
   }
 
   void _completeSorterGame() {
+    _cancelAutoAdvanceTimer();
     setState(() {
       _isCompleted = true;
       _checked = false;
@@ -1827,6 +1858,7 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
   }
 
   void _advanceSorterItem() {
+    _cancelAutoAdvanceTimer();
     if (_mode == _SorterMode.chipPoolMatrix) {
       setState(() {
         _remainingPoolIndices.removeAt(_selectedPoolIndex);
@@ -1865,6 +1897,7 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
 
   void _selectCategory(SorterCategory category) {
     if (_checked || _queue.isEmpty || _isCompleted) return;
+    _cancelAutoAdvanceTimer();
 
     final qIdx = _activeQueueIndex;
     final item = _queue[qIdx];
@@ -1881,6 +1914,8 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
 
     if (correct) {
       final isFirstAttempt = priorWrong == 0;
+      final expectedCurrentIdx = _currentIndex;
+      final expectedRemainingLen = _remainingPoolIndices.length;
       setState(() {
         _checked = true;
         _isCorrectFeedback = true;
@@ -1896,6 +1931,18 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
         _feedbackDetail = (item.hint != null && item.hint!.trim().isNotEmpty)
             ? item.hint!.trim()
             : null;
+      });
+      _autoAdvanceTimer = Timer(_kCorrectAutoAdvanceDelay, () {
+        if (!mounted || _isCompleted || !_checked || !_isCorrectFeedback) return;
+        if (_currentIndex != expectedCurrentIdx ||
+            _remainingPoolIndices.length != expectedRemainingLen) {
+          return;
+        }
+        if (_mode == _SorterMode.chipPoolMatrix &&
+            (_remainingPoolIndices.isEmpty || _activeQueueIndex != qIdx)) {
+          return;
+        }
+        _advanceSorterItem();
       });
       return;
     }
@@ -1935,8 +1982,9 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
 
   Widget _buildActivePromptCard(SorterItem item, {String? previewNext}) {
     final isBelt = _mode == _SorterMode.rapidBeltStreak;
-    final canCyclePool =
-        _mode == _SorterMode.chipPoolMatrix && _remainingPoolIndices.length > 1;
+    final canCyclePool = !_checked &&
+        _mode == _SorterMode.chipPoolMatrix &&
+        _remainingPoolIndices.length > 1;
     return GestureDetector(
       onHorizontalDragEnd: canCyclePool
           ? (details) {
@@ -2548,34 +2596,37 @@ class _DataSorterGameScreenState extends State<DataSorterGameScreen> {
             const SizedBox(height: 12),
             _ThemedFeedbackBanner(
               isCorrect: _isCorrectFeedback,
+              isFinalWrong: !_isCorrectFeedback,
               headline: _feedbackHeadline!,
               detail: _feedbackDetail,
               theme: _theme,
             ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor:
-                    _theme.isDarkSurface ? _theme.accent : _theme.primary,
-                foregroundColor:
-                    _theme.isDarkSurface ? Colors.black : Colors.white,
+            if (!_isCorrectFeedback) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      _theme.isDarkSurface ? _theme.accent : _theme.primary,
+                  foregroundColor:
+                      _theme.isDarkSurface ? Colors.black : Colors.white,
+                ),
+                icon: Icon(
+                  (_mode == _SorterMode.chipPoolMatrix
+                          ? _remainingPoolIndices.length > 1
+                          : _currentIndex + 1 < _queue.length)
+                      ? Icons.arrow_forward_rounded
+                      : Icons.emoji_events_rounded,
+                ),
+                label: Text(
+                  (_mode == _SorterMode.chipPoolMatrix
+                          ? _remainingPoolIndices.length > 1
+                          : _currentIndex + 1 < _queue.length)
+                      ? 'Next Word'
+                      : 'See Final Score',
+                ),
+                onPressed: _advanceSorterItem,
               ),
-              icon: Icon(
-                (_mode == _SorterMode.chipPoolMatrix
-                        ? _remainingPoolIndices.length > 1
-                        : _currentIndex + 1 < _queue.length)
-                    ? Icons.arrow_forward_rounded
-                    : Icons.emoji_events_rounded,
-              ),
-              label: Text(
-                (_mode == _SorterMode.chipPoolMatrix
-                        ? _remainingPoolIndices.length > 1
-                        : _currentIndex + 1 < _queue.length)
-                    ? 'Next Word'
-                    : 'See Final Score',
-              ),
-              onPressed: _advanceSorterItem,
-            ),
+            ],
           ],
           const SizedBox(height: 16),
           Text(
@@ -2719,6 +2770,8 @@ class _DataQuizDetectiveGameScreenState
   String? _matchFeedbackHeadline;
   String? _matchFeedbackDetail;
   bool _matchFeedbackOk = true;
+  bool _matchFeedbackIsFinalWrong = false;
+  Timer? _autoAdvanceTimer;
 
   @override
   void initState() {
@@ -2732,6 +2785,17 @@ class _DataQuizDetectiveGameScreenState
     if (_useMatchBoard) {
       _prepareMatchBatch();
     }
+  }
+
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
   }
 
   List<List<int>> _computeMatchBatches(List<QuizDetectiveItem> items) {
@@ -2775,6 +2839,7 @@ class _DataQuizDetectiveGameScreenState
   }
 
   void _prepareMatchBatch() {
+    _cancelAutoAdvanceTimer();
     final batch = _matchBatches[_batchIndex];
     _shuffledAnswers = batch
         .map((idx) => widget.spec.items[idx].choices[widget.spec.items[idx].correctIndex])
@@ -2786,9 +2851,11 @@ class _DataQuizDetectiveGameScreenState
     _selectedPromptSlot = 0;
     _matchFeedbackHeadline = null;
     _matchFeedbackDetail = null;
+    _matchFeedbackIsFinalWrong = false;
   }
 
   void _resetGame() {
+    _cancelAutoAdvanceTimer();
     _idx = 0;
     _score = 0;
     _streak = 0;
@@ -2818,6 +2885,7 @@ class _DataQuizDetectiveGameScreenState
   }
 
   void _finishQuiz() {
+    _cancelAutoAdvanceTimer();
     setState(() => _isCompleted = true);
     widget.onCompleted(_score, widget.spec.items.length);
     playEndOfGameCelebration(
@@ -2829,11 +2897,13 @@ class _DataQuizDetectiveGameScreenState
 
   void _choose(int choiceIndex) {
     if (_checked || _isCompleted) return;
+    _cancelAutoAdvanceTimer();
     final item = widget.spec.items[_idx];
     final isCorrect = choiceIndex == item.correctIndex;
     playAppSoundEffect(isCorrect ? 'correct_game' : 'wrong');
     if (isCorrect) {
       final isFirstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         _selectedIndex = choiceIndex;
         _checked = true;
@@ -2843,6 +2913,16 @@ class _DataQuizDetectiveGameScreenState
           _streak++;
           if (_streak > _bestStreak) _bestStreak = _streak;
         }
+      });
+      _autoAdvanceTimer = Timer(_kCorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            _isCompleted ||
+            !_checked ||
+            !_isCorrect ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advance();
       });
       return;
     }
@@ -2858,6 +2938,7 @@ class _DataQuizDetectiveGameScreenState
   }
 
   void _advance() {
+    _cancelAutoAdvanceTimer();
     final items = widget.spec.items;
     if (_idx + 1 < items.length) {
       setState(() {
@@ -2877,6 +2958,7 @@ class _DataQuizDetectiveGameScreenState
     final slot = _selectedPromptSlot;
     if (slot == null || _batchOutcomes.containsKey(slot)) return;
     if (_resolvedAnswers.contains(answer)) return;
+    _cancelAutoAdvanceTimer();
 
     final itemIndex = batch[slot];
     final item = widget.spec.items[itemIndex];
@@ -2890,6 +2972,7 @@ class _DataQuizDetectiveGameScreenState
     if (isCorrect) {
       speakWordAloud(rightAnswer);
       final isFirstAttempt = slotWrong == 0;
+      final expectedBatchIdx = _batchIndex;
       setState(() {
         if (isFirstAttempt) {
           _score++;
@@ -2904,6 +2987,7 @@ class _DataQuizDetectiveGameScreenState
         );
         _resolvedAnswers.add(rightAnswer);
         _matchFeedbackOk = true;
+        _matchFeedbackIsFinalWrong = false;
         _matchFeedbackHeadline =
             '✓ Matched! "$rightAnswer"${_firstAttemptOnlySuffix(slotWrong)}';
         _matchFeedbackDetail =
@@ -2919,6 +3003,18 @@ class _DataQuizDetectiveGameScreenState
         _selectedPromptSlot = nextSlot;
         _idx = min(widget.spec.items.length - 1, _idx + 1);
       });
+      if (_batchOutcomes.length == batch.length) {
+        _autoAdvanceTimer = Timer(_kCorrectAutoAdvanceDelay, () {
+          if (!mounted ||
+              _isCompleted ||
+              _batchIndex != expectedBatchIdx ||
+              _batchOutcomes.length != batch.length ||
+              !_matchFeedbackOk) {
+            return;
+          }
+          _advanceMatchBatch();
+        });
+      }
       return;
     }
 
@@ -2928,6 +3024,7 @@ class _DataQuizDetectiveGameScreenState
         _matchWrongAttemptsBySlot[slot] = nextWrong;
         _streak = 0;
         _matchFeedbackOk = false;
+        _matchFeedbackIsFinalWrong = false;
         _matchFeedbackHeadline = _retryAttemptHeadline(nextWrong);
         _matchFeedbackDetail = null;
       });
@@ -2946,6 +3043,7 @@ class _DataQuizDetectiveGameScreenState
       );
       _resolvedAnswers.add(rightAnswer);
       _matchFeedbackOk = false;
+      _matchFeedbackIsFinalWrong = true;
       _matchFeedbackHeadline = '✗ Correct match: "$rightAnswer"';
       _matchFeedbackDetail =
           item.explanation.trim().isNotEmpty ? item.explanation.trim() : null;
@@ -2963,6 +3061,7 @@ class _DataQuizDetectiveGameScreenState
   }
 
   void _advanceMatchBatch() {
+    _cancelAutoAdvanceTimer();
     if (_batchIndex + 1 < _matchBatches.length) {
       setState(() {
         _batchIndex++;
@@ -3034,7 +3133,8 @@ class _DataQuizDetectiveGameScreenState
       }
     }
 
-    return numberPrefix != null ? '$numberPrefix$text' : text;
+    final simplified = simplifyPromptForStudents(text);
+    return numberPrefix != null ? '$numberPrefix$simplified' : simplified;
   }
 
   void _speakClue(QuizDetectiveItem item) {
@@ -3135,8 +3235,8 @@ class _DataQuizDetectiveGameScreenState
                 if (outcome != null) {
                   bg = outcome.wasCorrect
                       ? Colors.green.withValues(alpha: 0.18)
-                      : Colors.orange.withValues(alpha: 0.18);
-                  border = outcome.wasCorrect ? Colors.green : Colors.orange;
+                      : Colors.red.withValues(alpha: 0.14);
+                  border = outcome.wasCorrect ? Colors.green : Colors.red.shade400;
                 } else if (isSelected) {
                   bg = _theme.isDarkSurface
                       ? _theme.accent.withValues(alpha: 0.22)
@@ -3154,6 +3254,7 @@ class _DataQuizDetectiveGameScreenState
                               _selectedPromptSlot = slot;
                               final slotWrong =
                                   _matchWrongAttemptsBySlot[slot] ?? 0;
+                              _matchFeedbackIsFinalWrong = false;
                               if (slotWrong > 0) {
                                 _matchFeedbackOk = false;
                                 _matchFeedbackHeadline =
@@ -3221,7 +3322,7 @@ class _DataQuizDetectiveGameScreenState
                                       fontWeight: FontWeight.w900,
                                       color: outcome.wasCorrect
                                           ? Colors.green.shade700
-                                          : Colors.orange.shade800,
+                                          : Colors.red.shade700,
                                     ),
                                   ),
                                 ],
@@ -3350,12 +3451,13 @@ class _DataQuizDetectiveGameScreenState
           const SizedBox(height: 6),
           _ThemedFeedbackBanner(
             isCorrect: _matchFeedbackOk,
+            isFinalWrong: !_matchFeedbackOk && _matchFeedbackIsFinalWrong,
             headline: _matchFeedbackHeadline!,
             detail: _matchFeedbackDetail,
             theme: _theme,
           ),
         ],
-        if (allBatchDone) ...[
+        if (allBatchDone && !_matchFeedbackOk) ...[
           const SizedBox(height: 14),
           FilledButton.icon(
             style: FilledButton.styleFrom(
@@ -3769,30 +3871,33 @@ class _DataQuizDetectiveGameScreenState
           const SizedBox(height: 14),
           _ThemedFeedbackBanner(
             isCorrect: _isCorrect,
+            isFinalWrong: !_isCorrect,
             headline: _isCorrect
                 ? '✓ Correct!${_firstAttemptOnlySuffix(_wrongAttempts)}'
                 : '✗ Answer: ${item.choices[item.correctIndex]}',
             detail: item.explanation.trim().isNotEmpty ? item.explanation : null,
             theme: _theme,
           ),
-          const SizedBox(height: 14),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor:
-                  _theme.isDarkSurface ? _theme.accent : _theme.primary,
-              foregroundColor:
-                  _theme.isDarkSurface ? Colors.black : Colors.white,
+          if (!_isCorrect) ...[
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor:
+                    _theme.isDarkSurface ? _theme.accent : _theme.primary,
+                foregroundColor:
+                    _theme.isDarkSurface ? Colors.black : Colors.white,
+              ),
+              icon: Icon(
+                _idx + 1 < items.length
+                    ? Icons.arrow_forward_rounded
+                    : Icons.emoji_events_rounded,
+              ),
+              label: Text(
+                _idx + 1 < items.length ? 'Next Question' : 'See Final Score',
+              ),
+              onPressed: _advance,
             ),
-            icon: Icon(
-              _idx + 1 < items.length
-                  ? Icons.arrow_forward_rounded
-                  : Icons.emoji_events_rounded,
-            ),
-            label: Text(
-              _idx + 1 < items.length ? 'Next Question' : 'See Final Score',
-            ),
-            onPressed: _advance,
-          ),
+          ],
         ],
       ],
     );
@@ -3899,6 +4004,7 @@ class _DataSentenceBuilderGameScreenState
   bool _checked = false;
   bool _isCorrect = false;
   bool _isCompleted = false;
+  Timer? _autoAdvanceTimer;
 
   @override
   void initState() {
@@ -3920,7 +4026,19 @@ class _DataSentenceBuilderGameScreenState
     }
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
+
   void _resetGame() {
+    _cancelAutoAdvanceTimer();
     _idx = 0;
     _score = 0;
     _streak = 0;
@@ -3930,6 +4048,7 @@ class _DataSentenceBuilderGameScreenState
   }
 
   void _loadItem({bool resetAttempts = true}) {
+    _cancelAutoAdvanceTimer();
     final item = widget.spec.items[_idx];
     _availableTokens = List<String>.from(item.wordTiles);
     if (item.shuffleTiles && _availableTokens.length > 1) {
@@ -3997,10 +4116,12 @@ class _DataSentenceBuilderGameScreenState
   }
 
   void _recordSentenceAttempt(bool correct, SentenceBuilderItem item) {
+    _cancelAutoAdvanceTimer();
     playAppSoundEffect(correct ? 'correct_game' : 'wrong');
     if (correct) {
       speakWordAloud(item.answerSentence);
       final isFirstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (isFirstAttempt) {
           _score++;
@@ -4009,6 +4130,16 @@ class _DataSentenceBuilderGameScreenState
         }
         _checked = true;
         _isCorrect = true;
+      });
+      _autoAdvanceTimer = Timer(_kCorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            _isCompleted ||
+            !_checked ||
+            !_isCorrect ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advance();
       });
       return;
     }
@@ -4024,6 +4155,7 @@ class _DataSentenceBuilderGameScreenState
   }
 
   void _advance() {
+    _cancelAutoAdvanceTimer();
     final items = widget.spec.items;
     if (_idx + 1 < items.length) {
       setState(() {
@@ -4088,7 +4220,7 @@ class _DataSentenceBuilderGameScreenState
           )
         : null;
     final promptText = Text(
-      item.prompt,
+      simplifyPromptForStudents(item.prompt),
       style: TextStyle(
         fontSize: 16.5,
         fontWeight: FontWeight.w800,
@@ -4545,33 +4677,36 @@ class _DataSentenceBuilderGameScreenState
             const SizedBox(height: 14),
             _ThemedFeedbackBanner(
               isCorrect: _isCorrect,
+              isFinalWrong: !_isCorrect,
               headline: _isCorrect
                   ? '✓ Correct! "${item.answerSentence}"${_firstAttemptOnlySuffix(_wrongAttempts)}'
-                  : 'Target Sentence: "${item.answerSentence}"',
+                  : '✗ Target Sentence: "${item.answerSentence}"',
               detail: (item.explanation != null &&
                       item.explanation!.trim().isNotEmpty)
                   ? item.explanation
                   : null,
               theme: _theme,
             ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor:
-                    _theme.isDarkSurface ? _theme.accent : _theme.primary,
-                foregroundColor:
-                    _theme.isDarkSurface ? Colors.black : Colors.white,
+            if (!_isCorrect) ...[
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      _theme.isDarkSurface ? _theme.accent : _theme.primary,
+                  foregroundColor:
+                      _theme.isDarkSurface ? Colors.black : Colors.white,
+                ),
+                icon: Icon(
+                  _idx + 1 < items.length
+                      ? Icons.arrow_forward_rounded
+                      : Icons.emoji_events_rounded,
+                ),
+                label: Text(
+                  _idx + 1 < items.length ? 'Next Sentence' : 'See Final Score',
+                ),
+                onPressed: _advance,
               ),
-              icon: Icon(
-                _idx + 1 < items.length
-                    ? Icons.arrow_forward_rounded
-                    : Icons.emoji_events_rounded,
-              ),
-              label: Text(
-                _idx + 1 < items.length ? 'Next Sentence' : 'See Final Score',
-              ),
-              onPressed: _advance,
-            ),
+            ],
           ],
         ],
       ),
@@ -4623,6 +4758,7 @@ class _DataWordScrambleGameScreenState
   bool _correct = false;
   bool _showExtraHint = false;
   bool _isCompleted = false;
+  Timer? _autoAdvanceTimer;
 
   // Classic Letter Rack state
   late String _displayedScrambled;
@@ -4655,8 +4791,14 @@ class _DataWordScrambleGameScreenState
     if (mounted) setState(() {});
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
   @override
   void dispose() {
+    _cancelAutoAdvanceTimer();
     _ctrl.removeListener(_onCtrlOrFocusChanged);
     _answerFocusNode.removeListener(_onCtrlOrFocusChanged);
     _answerFocusNode.dispose();
@@ -4665,6 +4807,7 @@ class _DataWordScrambleGameScreenState
   }
 
   void _resetGame() {
+    _cancelAutoAdvanceTimer();
     _idx = 0;
     _score = 0;
     _streak = 0;
@@ -4692,6 +4835,7 @@ class _DataWordScrambleGameScreenState
   }
 
   void _prepareCurrentItem() {
+    _cancelAutoAdvanceTimer();
     final item = widget.spec.items[_idx];
     final target = item.targetWord.trim();
     _wrongAttempts = 0;
@@ -4766,11 +4910,13 @@ class _DataWordScrambleGameScreenState
   }
 
   void _finishWordResult(bool isOk) {
+    _cancelAutoAdvanceTimer();
     final right = widget.spec.items[_idx].targetWord.trim();
     playAppSoundEffect(isOk ? 'correct_game' : 'wrong');
     if (isOk) {
       speakWordAloud(right);
       final isFirstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         _checked = true;
         _correct = true;
@@ -4779,6 +4925,16 @@ class _DataWordScrambleGameScreenState
           _streak++;
           if (_streak > _bestStreak) _bestStreak = _streak;
         }
+      });
+      _autoAdvanceTimer = Timer(_kCorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            _isCompleted ||
+            !_checked ||
+            !_correct ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advance();
       });
       return;
     }
@@ -4871,6 +5027,7 @@ class _DataWordScrambleGameScreenState
   }
 
   void _advance() {
+    _cancelAutoAdvanceTimer();
     final items = widget.spec.items;
     if (_idx + 1 < items.length) {
       setState(() {
@@ -5622,29 +5779,32 @@ class _DataWordScrambleGameScreenState
             const SizedBox(height: 14),
             _ThemedFeedbackBanner(
               isCorrect: _correct,
+              isFinalWrong: !_correct,
               headline: _correct
                   ? '✓ Correct! "$target"${_firstAttemptOnlySuffix(_wrongAttempts)}'
                   : '✗ Answer: "$target"',
               theme: _theme,
             ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor:
-                    _theme.isDarkSurface ? _theme.accent : _theme.primary,
-                foregroundColor:
-                    _theme.isDarkSurface ? Colors.black : Colors.white,
+            if (!_correct) ...[
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      _theme.isDarkSurface ? _theme.accent : _theme.primary,
+                  foregroundColor:
+                      _theme.isDarkSurface ? Colors.black : Colors.white,
+                ),
+                icon: Icon(
+                  _idx + 1 < items.length
+                      ? Icons.arrow_forward_rounded
+                      : Icons.emoji_events_rounded,
+                ),
+                label: Text(
+                  _idx + 1 < items.length ? 'Next Word' : 'See Final Score',
+                ),
+                onPressed: _advance,
               ),
-              icon: Icon(
-                _idx + 1 < items.length
-                    ? Icons.arrow_forward_rounded
-                    : Icons.emoji_events_rounded,
-              ),
-              label: Text(
-                _idx + 1 < items.length ? 'Next Word' : 'See Final Score',
-              ),
-              onPressed: _advance,
-            ),
+            ],
           ],
         ],
       ),

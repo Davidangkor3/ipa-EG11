@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'utils/io_compat.dart';
+import 'utils/web_audio_bridge.dart';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
@@ -154,7 +155,9 @@ Future<bool> _launchExternalUri(
 
   bool launched = false;
   try {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (kIsWeb) {
+      launched = webOpenExternalUrl(trimmed);
+    } else if (Platform.isAndroid || Platform.isIOS) {
       final ok = await kVocabAudioChannel.invokeMethod<bool>(
         'openBrowserUrl',
         {'url': trimmed},
@@ -208,6 +211,10 @@ Future<bool> _launchExternalUri(
 final ValueNotifier<String> appFontNotifier = ValueNotifier<String>('Default');
 final ValueNotifier<List<LeaderboardEntry>> globalLeaderboardNotifier =
     ValueNotifier<List<LeaderboardEntry>>([]);
+final ValueNotifier<List<StudentSubmissionRecord>> globalSubmissionsNotifier =
+    ValueNotifier<List<StudentSubmissionRecord>>([]);
+final ValueNotifier<List<HomeworkAssignment>> globalHomeworksNotifier =
+    ValueNotifier<List<HomeworkAssignment>>([]);
 
 const List<Color> kCategoryPastelColors = [
   Color(0xFFEFF6FF), // Soft Sky Pastel
@@ -243,6 +250,10 @@ Future<void> playAppSoundEffect(String effect) async {
       effect == 'warning' ||
       effect == 'highlight_library' ||
       effect == 'highlight_island_rpg') {
+    if (kIsWeb) {
+      webPlaySoundEffect(effect);
+      return;
+    }
     late final String assetKey;
     late final String tempFileName;
     if (effect == 'correct_test') {
@@ -377,7 +388,9 @@ Future<void> stopSpeakingAloud() async {
   _activeTtsGeneration++;
   await stopClappingApplauseSound();
   try {
-    if (Platform.isWindows) {
+    if (kIsWeb) {
+      webStopSpeaking();
+    } else if (Platform.isWindows) {
       final proc = _activeWindowsTtsProcess;
       _activeWindowsTtsProcess = null;
       proc?.kill();
@@ -450,7 +463,14 @@ Future<bool> speakWordAloud(
   final myGen = _activeTtsGeneration;
   final gender = voiceGender?.trim().toLowerCase();
   try {
-    if (Platform.isWindows) {
+    if (kIsWeb) {
+      final ok = await webSpeakAloud(
+        clean,
+        gender: gender,
+        awaitCompletion: awaitCompletion,
+      );
+      return ok && _activeTtsGeneration == myGen;
+    } else if (Platform.isWindows) {
       final cacheDir = Directory(
           '${Directory.systemTemp.path}\\vocab_natural_tts_cache_gb');
       if (!await cacheDir.exists()) {
@@ -1215,7 +1235,41 @@ class _CelebrationConfettiPainter extends CustomPainter {
 enum VoiceRecognitionMode {
   online,
   offline,
-  combined, // Online + Offline hybrid
+  combined, // Legacy alias normalized to online; UI exposes only Online & Offline
+}
+
+VoiceRecognitionMode normalizeVoiceMode(VoiceRecognitionMode mode) =>
+    mode == VoiceRecognitionMode.offline
+        ? VoiceRecognitionMode.offline
+        : VoiceRecognitionMode.online;
+
+Future<bool> isDeviceOnlineForVoice() async {
+  if (kIsWeb) return true;
+  HttpClient? client;
+  try {
+    client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 700);
+    final req = await client
+        .getUrl(Uri.parse('https://clients3.google.com/generate_204'))
+        .timeout(const Duration(milliseconds: 700));
+    final resp = await req.close().timeout(const Duration(milliseconds: 700));
+    return resp.statusCode >= 200 && resp.statusCode < 400;
+  } catch (_) {
+    return false;
+  } finally {
+    client?.close(force: true);
+  }
+}
+
+Future<VoiceRecognitionMode> resolveEffectiveVoiceMode(
+  VoiceRecognitionMode requested,
+) async {
+  final normalized = normalizeVoiceMode(requested);
+  if (normalized == VoiceRecognitionMode.offline) {
+    return VoiceRecognitionMode.offline;
+  }
+  final online = await isDeviceOnlineForVoice();
+  return online ? VoiceRecognitionMode.online : VoiceRecognitionMode.offline;
 }
 
 enum GameDifficulty {
@@ -1354,6 +1408,7 @@ class VocabTeacherApp extends StatelessWidget {
             return MaterialApp(
               title: 'English Grade 11 by Pal Sophakdiy',
               debugShowCheckedModeBanner: false,
+              navigatorObservers: [_StopAudioOnRouteChangeObserver()],
               theme: buildAppTheme(
                 theme: activeTheme,
                 colorScheme: colorScheme,
@@ -1365,6 +1420,22 @@ class VocabTeacherApp extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Automatically stops any playing TTS or Listen-Full-Text audio the instant
+/// a user navigates back or closes any screen/dialog across all platforms.
+class _StopAudioOnRouteChangeObserver extends NavigatorObserver {
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPop(route, previousRoute);
+    unawaited(stopSpeakingAloud());
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didRemove(route, previousRoute);
+    unawaited(stopSpeakingAloud());
   }
 }
 
@@ -1427,6 +1498,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   String _studentGmailPhotoUrl = '';
   String _studentAvatarEmoji = '';
   String _studentHeroSkinId = '';
+  AvatarCustomization _studentAvatarCustomization = const AvatarCustomization();
   List<String> _equippedBadgeIds = [];
   bool _highlightCarouselSoundEnabled = true;
   final Map<String, StudentPresenceRecord> _onlineStudentsByKey = {};
@@ -1434,7 +1506,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   int _lastPresenceHeartbeatMs = 0;
   int _lastTeacherPresencePollMs = 0;
   int _bgColorIndex = 0;
-  VoiceRecognitionMode _voiceMode = VoiceRecognitionMode.combined;
+  VoiceRecognitionMode _voiceMode = VoiceRecognitionMode.online;
   String _aboutDescription =
       'English Grade 11 (Units 1–35) is an interactive cross-platform English book, pronunciation, game, and unit testing application created by Pal Sophakdiy.\n\n'
       'Tel: 010 57 67 56\n'
@@ -1818,10 +1890,39 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         _onlineStudentsByKey[key] = presence;
       });
     };
+    GoogleDriveSyncService.onTeacherReceivedNewSubmission = (submission) {
+      if (!mounted || _isStudentOnlyDevice) return;
+      final alreadyExists = _submissions.any((s) => s.id == submission.id);
+      setState(() {
+        if (!alreadyExists) {
+          _submissions.insert(0, submission);
+        }
+        _knownSubmissionIds.add(submission.id);
+        globalSubmissionsNotifier.value = List.from(_submissions);
+      });
+      if (!alreadyExists) {
+        final pct = submission.maxScore > 0
+            ? ((submission.totalScore / submission.maxScore) * 100).round()
+            : 0;
+        _speakNotificationIfEnabled(
+          'Student ${submission.studentName} submitted ${submission.itemTitle} with score $pct percent!',
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 6),
+            backgroundColor: Colors.green.shade800,
+            content: Text(
+              '🔔 NEW SUBMISSION (Wi-Fi): ${submission.studentName} completed "${submission.itemTitle}" — Score: ${submission.totalScore}/${submission.maxScore} ($pct%)!',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      }
+    };
     _loadData();
     if (widget.enableBackgroundNetwork) {
       _notificationTimer = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 30),
         (_) => _pollLiveNotifications(),
       );
     }
@@ -1863,7 +1964,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     final name = _currentStudentName.trim();
     if (name.isEmpty) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (!force && nowMs - _lastPresenceHeartbeatMs < 40000) return;
+    if (!force && nowMs - _lastPresenceHeartbeatMs < 300000) return;
     _lastPresenceHeartbeatMs = nowMs;
     await _syncService.sendStudentPresenceHeartbeat(
       studentName: name,
@@ -2409,6 +2510,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         _knownSubmissionIds.add(s.id);
       }
       globalLeaderboardNotifier.value = List.from(_leaderboard);
+      globalSubmissionsNotifier.value = List.from(_submissions);
+      globalHomeworksNotifier.value = List.from(_homeworks);
       if (settings['hapticsEnabled'] is bool) {
         _hapticsEnabled = settings['hapticsEnabled'] as bool;
       }
@@ -2447,11 +2550,12 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           ? matchedColorIdx
           : (settings['bgColorIndex'] as int? ?? 0)
               .clamp(0, kBgColorOptions.length - 1);
-      final modeStr = settings['voiceMode'] as String? ?? 'combined';
-      _voiceMode = VoiceRecognitionMode.values.firstWhere(
+      final modeStr = settings['voiceMode'] as String? ?? 'online';
+      final parsedVoiceMode = VoiceRecognitionMode.values.firstWhere(
         (m) => m.name == modeStr,
-        orElse: () => VoiceRecognitionMode.combined,
+        orElse: () => VoiceRecognitionMode.online,
       );
+      _voiceMode = normalizeVoiceMode(parsedVoiceMode);
       if (settings['studentName'] is String &&
           (settings['studentName'] as String).trim().isNotEmpty) {
         _currentStudentName = (settings['studentName'] as String).trim();
@@ -2502,6 +2606,16 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           (settings['studentHeroSkinId'] as String).trim().isNotEmpty) {
         _studentHeroSkinId = (settings['studentHeroSkinId'] as String).trim();
       }
+      if (settings['studentAvatarCustomization'] is Map) {
+        _studentAvatarCustomization = AvatarCustomization.fromJson(
+          Map<String, dynamic>.from(
+            settings['studentAvatarCustomization'] as Map,
+          ),
+        );
+      } else {
+        _studentAvatarCustomization = const AvatarCustomization();
+      }
+      kActiveStudentAvatarCustomization.value = _studentAvatarCustomization;
       if (settings['studentEquippedBadgeIds'] is List) {
         _equippedBadgeIds = (settings['studentEquippedBadgeIds'] as List)
             .map((e) => e.toString().trim())
@@ -2703,7 +2817,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         _appSwitchLockoutUntilMs =
             (settings[kAppSwitchLockoutUntilMsKey] as num).toInt();
       }
-      const legacyDefaultClientId = '';
+      const legacyDefaultClientId =
+          '';
       const legacyDefaultClientSecret = '';
       if (settings['googleDesktopClientId'] is String) {
         final savedId = (settings['googleDesktopClientId'] as String).trim();
@@ -2974,6 +3089,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         }
         setState(() {
           _homeworks = liveHws;
+          globalHomeworksNotifier.value = List.from(_homeworks);
           if (_isInsideUnitScreen && _openedUnitId != null) {
             _activateUnitHomeworkBannerFor(_openedUnitId!, onlyIfChanged: true);
           }
@@ -3059,6 +3175,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         }
         setState(() {
           _submissions = liveSubs;
+          globalSubmissionsNotifier.value = List.from(_submissions);
         });
         if (newestSub != null && mounted) {
           final s = newestSub;
@@ -3108,6 +3225,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       'studentGmailPhotoUrl': _studentGmailPhotoUrl,
       'studentAvatarEmoji': _studentAvatarEmoji,
       'studentHeroSkinId': _studentHeroSkinId,
+      'studentAvatarCustomization': _studentAvatarCustomization.toJson(),
       'studentEquippedBadgeIds': _equippedBadgeIds,
       'highlightCarouselSoundEnabled': _highlightCarouselSoundEnabled,
       'linkedGoogleAccount': _linkedGoogleAccount,
@@ -3173,6 +3291,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       'studentJoinedAt': _studentJoinedAt?.toIso8601String() ?? '',
       'studentAvatarEmoji': _studentAvatarEmoji,
       'studentHeroSkinId': _studentHeroSkinId,
+      'studentAvatarCustomization': _studentAvatarCustomization.toJson(),
       'studentEquippedBadgeIds': _equippedBadgeIds,
       'highlightCarouselSoundEnabled': _highlightCarouselSoundEnabled,
       'studentProfileAvatarBase64': _studentProfileAvatarBase64,
@@ -3288,6 +3407,26 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       if (_studentGmailPhotoUrl.trim().isEmpty && remotePhotoUrl.isNotEmpty) {
         _studentGmailPhotoUrl = remotePhotoUrl;
         changed = true;
+      }
+      if (remote['studentHeroSkinId'] is String &&
+          (remote['studentHeroSkinId'] as String).trim().isNotEmpty &&
+          (preferRemoteIdentity || _studentHeroSkinId.trim().isEmpty)) {
+        _studentHeroSkinId = (remote['studentHeroSkinId'] as String).trim();
+        changed = true;
+      }
+      if (remote['studentAvatarCustomization'] is Map) {
+        final remoteCustom = AvatarCustomization.fromJson(
+          Map<String, dynamic>.from(
+            remote['studentAvatarCustomization'] as Map,
+          ),
+        );
+        if (preferRemoteIdentity ||
+            (_studentAvatarCustomization == const AvatarCustomization() &&
+                remoteCustom != const AvatarCustomization())) {
+          _studentAvatarCustomization = remoteCustom;
+          kActiveStudentAvatarCustomization.value = remoteCustom;
+          changed = true;
+        }
       }
       if (_equippedBadgeIds.isEmpty &&
           remote['studentEquippedBadgeIds'] is List) {
@@ -3760,12 +3899,12 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       }
     }
 
-    unlockIfNeeded(
-      'first_step',
-      entry.totalPoints > 0 || entry.streakDays > 0 || entry.lessonsCompleted > 0,
-    );
-    unlockIfNeeded('streak_3', entry.streakDays >= 3);
-    unlockIfNeeded('streak_7', entry.streakDays >= 7);
+    entry.unlockedBadges.remove('first_step');
+    entry.unlockedBadges.remove('blitz_master');
+    entry.unlockedBadges.remove('streak_7');
+    unlockIfNeeded('streak_3', entry.streakDays >= 7);
+    unlockIfNeeded('streak_14', entry.streakDays >= 14);
+    unlockIfNeeded('streak_30', entry.streakDays >= 30);
     unlockIfNeeded('pts_250', entry.totalPoints >= 250);
     unlockIfNeeded('pts_500', entry.totalPoints >= 500);
     unlockIfNeeded('pts_1000', entry.totalPoints >= 1000);
@@ -3784,13 +3923,44 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       'perfect_streak_15',
       entry.bestPerfectFirstAttemptStreak >= 15,
     );
-    final completedHwCount = _submissions
+    final studentKey = entry.studentName.trim().toLowerCase();
+    final studentHwSubs = _submissions
         .where((s) =>
-            s.studentName.trim().toLowerCase() ==
-                entry.studentName.trim().toLowerCase() &&
+            s.studentName.trim().toLowerCase() == studentKey &&
             s.homeworkId.trim().isNotEmpty)
-        .length;
-    unlockIfNeeded('homework_hero', completedHwCount >= 3);
+        .toList();
+    final submittedHwIds =
+        studentHwSubs.map((s) => s.homeworkId.trim().toLowerCase()).toSet();
+    final completedHwCount = submittedHwIds.length;
+    unlockIfNeeded('homework_hero', completedHwCount >= 5);
+
+    // 3-Month Iron Homework (Lightning Badge): 0 missed assigned homeworks across at least 90 days!
+    final studentCls = entry.studentClass.trim().toLowerCase();
+    final relevantHws = _homeworks.where((h) {
+      if (h.targetType == 'announcement') return false;
+      if (h.assignedStudents.isNotEmpty) {
+        return h.assignedStudents
+            .any((n) => n.trim().toLowerCase() == studentKey);
+      }
+      if (h.assignedClasses.isEmpty) return true;
+      return studentCls.isNotEmpty &&
+          h.assignedClasses.any((c) => c.trim().toLowerCase() == studentCls);
+    }).toList();
+    if (relevantHws.length >= 5) {
+      relevantHws.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      final spanDays = now.difference(relevantHws.first.createdAt).inDays;
+      final recent90Cutoff = now.subtract(const Duration(days: 90));
+      final hwsIn3Months = relevantHws
+          .where((h) => !h.createdAt.isBefore(recent90Cutoff))
+          .toList();
+      final missedAny = hwsIn3Months.any(
+        (h) => !submittedHwIds.contains(h.id.trim().toLowerCase()),
+      );
+      unlockIfNeeded(
+        'homework_iron_3m',
+        spanDays >= 90 && hwsIn3Months.isNotEmpty && !missedAny,
+      );
+    }
     unlockIfNeeded(
       'quiz_ace',
       scoreEarned != null &&
@@ -3803,6 +3973,138 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     }
 
     return newlyUnlocked;
+  }
+
+  bool _isReadAloudSubmission(StudentSubmissionRecord s) {
+    final id = s.itemId.trim().toLowerCase();
+    final title = s.itemTitle.trim().toLowerCase();
+    return id.contains('read_along') ||
+        id.contains('read_aloud') ||
+        id.contains('readalong') ||
+        title.contains('read along') ||
+        title.contains('read aloud') ||
+        (s.pronunciationTotal > 0 && s.itemType.trim().toLowerCase() == 'game');
+  }
+
+  int _effectiveReadAloudScore(LeaderboardEntry entry) {
+    final key = entry.studentName.trim().toLowerCase();
+    int fromSubs = 0;
+    for (final s in _submissions) {
+      if (s.studentName.trim().toLowerCase() == key &&
+          _isReadAloudSubmission(s)) {
+        fromSubs += s.totalScore;
+      }
+    }
+    return entry.readAloudScore > fromSubs ? entry.readAloudScore : fromSubs;
+  }
+
+  int _effectiveTestScore(LeaderboardEntry entry) {
+    final key = entry.studentName.trim().toLowerCase();
+    int fromSubs = 0;
+    for (final s in _submissions) {
+      final t = s.itemType.trim().toLowerCase();
+      if (s.studentName.trim().toLowerCase() == key &&
+          (t == 'test' || t == 'monthly_test' || t == 'unit_test')) {
+        fromSubs += s.totalScore;
+      }
+    }
+    return entry.testScore > fromSubs ? entry.testScore : fromSubs;
+  }
+
+  int _effectiveGameScore(LeaderboardEntry entry) {
+    final key = entry.studentName.trim().toLowerCase();
+    int fromSubs = 0;
+    for (final s in _submissions) {
+      final t = s.itemType.trim().toLowerCase();
+      if (s.studentName.trim().toLowerCase() == key &&
+          !_isReadAloudSubmission(s) &&
+          (t == 'game' || t == 'video_game' || t == 'pvp')) {
+        fromSubs += s.totalScore;
+      }
+    }
+    return entry.gameScore > fromSubs ? entry.gameScore : fromSubs;
+  }
+
+  String _currentMonthKey([DateTime? dt]) {
+    final now = dt ?? DateTime.now();
+    return '${now.year}-${now.month.toString().padLeft(2, '0')}';
+  }
+
+  int _effectiveMonthlyScore(LeaderboardEntry entry) {
+    final monthKey = _currentMonthKey();
+    final key = entry.studentName.trim().toLowerCase();
+    int fromSubs = 0;
+    for (final s in _submissions) {
+      if (s.studentName.trim().toLowerCase() == key &&
+          _currentMonthKey(s.submittedAt) == monthKey) {
+        fromSubs += s.totalScore;
+      }
+    }
+    final stored =
+        entry.monthlyScoreKey == monthKey ? entry.monthlyScore : 0;
+    return stored > fromSubs ? stored : fromSubs;
+  }
+
+  /// Dynamically awards live King-of-the-Hill crown badges (#1 Top of Month Gold,
+  /// #1 Top of Week Silver, #1 Read Aloud, #1 Games, #1 Tests) and automatically
+  /// removes them from any student who drops below #1 when a classmate passes them!
+  void _recomputeDynamicLeaderBadges() {
+    if (_leaderboard.isEmpty) return;
+
+    final monthKey = _currentMonthKey();
+    int maxOverall = 0;
+    int maxMonth = 0;
+    int maxRead = 0;
+    int maxGame = 0;
+    int maxTest = 0;
+
+    for (final e in _leaderboard) {
+      final monthPts = _effectiveMonthlyScore(e);
+      final read = _effectiveReadAloudScore(e);
+      final game = _effectiveGameScore(e);
+      final test = _effectiveTestScore(e);
+      if (e.monthlyScoreKey != monthKey) {
+        e.monthlyScoreKey = monthKey;
+        e.monthlyScore = monthPts;
+      } else if (monthPts > e.monthlyScore) {
+        e.monthlyScore = monthPts;
+      }
+      if (read > e.readAloudScore) e.readAloudScore = read;
+      if (game > e.gameScore) e.gameScore = game;
+      if (test > e.testScore) e.testScore = test;
+      if (e.totalPoints > maxOverall) maxOverall = e.totalPoints;
+      if (e.monthlyScore > maxMonth) maxMonth = e.monthlyScore;
+      if (e.readAloudScore > maxRead) maxRead = e.readAloudScore;
+      if (e.gameScore > maxGame) maxGame = e.gameScore;
+      if (e.testScore > maxTest) maxTest = e.testScore;
+    }
+
+    void syncCrown(LeaderboardEntry entry, String badgeId, bool isLeader) {
+      if (isLeader) {
+        if (!entry.unlockedBadges.contains(badgeId)) {
+          entry.unlockedBadges.add(badgeId);
+        }
+      } else {
+        entry.unlockedBadges.remove(badgeId);
+      }
+    }
+
+    for (final e in _leaderboard) {
+      syncCrown(e, 'top_of_month', maxMonth > 0 && e.monthlyScore == maxMonth);
+      syncCrown(e, 'top_student_week', maxOverall > 0 && e.totalPoints == maxOverall);
+      syncCrown(e, 'best_reader', maxRead > 0 && e.readAloudScore == maxRead);
+      syncCrown(e, 'top_gamer', maxGame > 0 && e.gameScore == maxGame);
+      syncCrown(e, 'top_tester', maxTest > 0 && e.testScore == maxTest);
+    }
+
+    final me = _currentStudentEntry;
+    if (me != null && _equippedBadgeIds.isNotEmpty) {
+      _equippedBadgeIds.removeWhere(
+        (id) =>
+            kDynamicLeaderCrownBadgeIds.contains(id) &&
+            !me.unlockedBadges.contains(id),
+      );
+    }
   }
 
   Future<void> _claimDailyCheckInBonus() async {
@@ -3894,15 +4196,38 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     if (_currentStudentName.trim().isEmpty) return;
     final int starsEarned = computeStarsForScore(pointsEarned, maxPoints);
 
-    // Check if this item matches an assigned homework
+    // Check if this item matches an assigned homework (by targetId, hwId, or title)
     final normalizedItemId = itemId.trim().toLowerCase();
+    final normalizedItemTitle = itemTitle.trim().toLowerCase();
     final matchingHw = _homeworks.cast<HomeworkAssignment?>().firstWhere(
-          (h) =>
-              h != null &&
-              h.targetType != 'announcement' &&
-              ((h.targetId.trim().isNotEmpty &&
-                      h.targetId.trim().toLowerCase() == normalizedItemId) ||
-                  h.id.trim().toLowerCase() == normalizedItemId),
+          (h) {
+            if (h == null || h.targetType == 'announcement') return false;
+            final tId = h.targetId.trim().toLowerCase();
+            final hId = h.id.trim().toLowerCase();
+            if ((tId.isNotEmpty && tId == normalizedItemId) ||
+                hId == normalizedItemId) {
+              return true;
+            }
+            final hTitle = h.title
+                .trim()
+                .toLowerCase()
+                .replaceFirst(RegExp(r'^homework\s*:\s*'), '');
+            if (hTitle.length >= 4 &&
+                normalizedItemTitle.isNotEmpty &&
+                (normalizedItemTitle == hTitle ||
+                    normalizedItemTitle.contains(hTitle) ||
+                    hTitle.contains(normalizedItemTitle))) {
+              final hUnit = h.unitId.trim().toUpperCase();
+              final iUnit = unitId.trim().toUpperCase();
+              if (hUnit.isEmpty ||
+                  hUnit == 'ALL' ||
+                  iUnit.isEmpty ||
+                  hUnit == iUnit) {
+                return true;
+              }
+            }
+            return false;
+          },
           orElse: () => null,
         );
 
@@ -3943,6 +4268,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     final record = StudentSubmissionRecord(
       id: 'sub_${DateTime.now().millisecondsSinceEpoch}_${_currentStudentName.hashCode.abs()}',
       studentName: _currentStudentName,
+      studentClass: _currentStudentClass.trim(),
       unitId: unitId,
       itemType: itemType,
       itemId: itemId,
@@ -3969,6 +4295,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       }
       _submissions.add(record);
       _knownSubmissionIds.add(record.id);
+      globalSubmissionsNotifier.value = List.from(_submissions);
       if (!_classRoster
           .any((r) => r.toLowerCase() == _currentStudentName.toLowerCase())) {
         _classRoster.add(_currentStudentName);
@@ -4048,6 +4375,24 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         );
         _leaderboard.add(targetEntry);
       }
+      final nowMonthKey = _currentMonthKey();
+      if (targetEntry.monthlyScoreKey != nowMonthKey) {
+        targetEntry.monthlyScoreKey = nowMonthKey;
+        targetEntry.monthlyScore = pointsDelta;
+      } else {
+        targetEntry.monthlyScore += pointsDelta;
+      }
+      if (_isReadAloudSubmission(record)) {
+        targetEntry.readAloudScore += pointsDelta;
+      } else if (itemType.trim().toLowerCase() == 'test' ||
+          itemType.trim().toLowerCase() == 'monthly_test' ||
+          itemType.trim().toLowerCase() == 'unit_test') {
+        targetEntry.testScore += pointsDelta;
+      } else if (itemType.trim().toLowerCase() == 'game' ||
+          itemType.trim().toLowerCase() == 'video_game' ||
+          itemType.trim().toLowerCase() == 'pvp') {
+        targetEntry.gameScore += pointsDelta;
+      }
       newlyUnlockedBadges = _evaluateAndApplyEngagementUpdate(
         targetEntry,
         updateStudyStreak: !hasPriorAttempt || pointsDelta > 0,
@@ -4055,6 +4400,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         maxPossible: maxPoints,
         extraBadgeId: extraBadgeId,
       );
+      _recomputeDynamicLeaderBadges();
       _leaderboard.sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
       globalLeaderboardNotifier.value = List.from(_leaderboard);
     });
@@ -4457,7 +4803,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                               SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'App Version: v2.0.0 • Year Created: 2026',
+                                  'App Version: v2.0.0 • Copyright © 2026',
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
@@ -4595,17 +4941,136 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   }
 
   void _openLeaderboardDialog({BuildContext? fromContext}) {
+    _recomputeDynamicLeaderBadges();
+    int selectedCategoryIdx = 0; // 0=Overall/Week, 1=Top of Month, 2=Top Reader, 3=Top Gamer, 4=Top Tester
+    const categories = <({
+      String key,
+      String tabLabel,
+      String crownTitle,
+      String badgeId,
+      String scoreUnit,
+      Color accent,
+    })>[
+      (
+        key: 'overall',
+        tabLabel: '🥈 Overall',
+        crownTitle: 'TOP OF WEEK (SILVER)',
+        badgeId: 'top_student_week',
+        scoreUnit: 'pts',
+        accent: Color(0xFF94A3B8),
+      ),
+      (
+        key: 'month',
+        tabLabel: '👑 Top of Month',
+        crownTitle: 'TOP OF MONTH (GOLD)',
+        badgeId: 'top_of_month',
+        scoreUnit: 'Month pts',
+        accent: Color(0xFFF59E0B),
+      ),
+      (
+        key: 'reader',
+        tabLabel: '📖 Top Reader',
+        crownTitle: 'BEST READER',
+        badgeId: 'best_reader',
+        scoreUnit: 'Read pts',
+        accent: Color(0xFF0EA5E9),
+      ),
+      (
+        key: 'gamer',
+        tabLabel: '🎮 Top Gamer',
+        crownTitle: 'TOP GAMER',
+        badgeId: 'top_gamer',
+        scoreUnit: 'Game pts',
+        accent: Color(0xFF8B5CF6),
+      ),
+      (
+        key: 'tester',
+        tabLabel: '📝 Top Tester',
+        crownTitle: 'TOP TESTER',
+        badgeId: 'top_tester',
+        scoreUnit: 'Test pts',
+        accent: Color(0xFF10B981),
+      ),
+    ];
+
+    MilestoneBadgeDefinition badgeDefFor(String id) =>
+        kMilestoneBadgeDefinitions.firstWhere(
+          (b) => b.id == id,
+          orElse: () => kMilestoneBadgeDefinitions.first,
+        );
+
+    int scoreForCategory(LeaderboardEntry e, int catIdx) {
+      switch (catIdx) {
+        case 1:
+          return _effectiveMonthlyScore(e);
+        case 2:
+          return _effectiveReadAloudScore(e);
+        case 3:
+          return _effectiveGameScore(e);
+        case 4:
+          return _effectiveTestScore(e);
+        default:
+          return e.totalPoints;
+      }
+    }
+
+    Widget buildInlineCrownPill(String badgeId, String label, Color color) {
+      return Container(
+        margin: const EdgeInsets.only(right: 4, top: 3),
+        padding: const EdgeInsets.fromLTRB(3, 2, 7, 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.55), width: 1.0),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedBadgeEmblemWidget(
+              badge: badgeDefFor(badgeId),
+              unlocked: true,
+              size: 17,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.3,
+                color: color == const Color(0xFFF59E0B)
+                    ? const Color(0xFFB45309)
+                    : color,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     showDialog(
       context: fromContext ?? context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
+          final activeCat = categories[selectedCategoryIdx];
           final sorted = List<LeaderboardEntry>.from(_leaderboard)
-            ..sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
+            ..sort((a, b) {
+              final cmp = scoreForCategory(b, selectedCategoryIdx)
+                  .compareTo(scoreForCategory(a, selectedCategoryIdx));
+              if (cmp != 0) return cmp;
+              return b.totalPoints.compareTo(a.totalPoints);
+            });
+          final topLeader = sorted.isNotEmpty &&
+                  scoreForCategory(sorted.first, selectedCategoryIdx) > 0
+              ? sorted.first
+              : null;
           final screenSize = MediaQuery.sizeOf(ctx);
           final isCompact = screenSize.width < 400;
-          final maxListHeight = min(480.0, max(180.0, screenSize.height * 0.58));
+          final maxListHeight =
+              min(540.0, max(240.0, screenSize.height * 0.66));
           return AlertDialog(
-            insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+            insetPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
             title: const Row(
               children: [
                 Icon(Icons.emoji_events, color: Colors.amber, size: 28),
@@ -4614,154 +5079,335 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
               ],
             ),
             content: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: 520, maxHeight: maxListHeight),
+              constraints:
+                  BoxConstraints(maxWidth: 540, maxHeight: maxListHeight),
               child: SizedBox(
-                width: min(500.0, max(240.0, screenSize.width - 64)),
-                child: sorted.isEmpty
-                    ? const Padding(
-                        padding: EdgeInsets.all(24.0),
-                        child: Text(
-                          'No quiz scores recorded yet! Complete a quiz or game to earn points and gold stars.',
-                          textAlign: TextAlign.center,
+                width: min(520.0, max(260.0, screenSize.width - 56)),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Top Category Tab Strip: Overall | Top Reader | Top Gamer | Top Tester
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (int i = 0; i < categories.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            ChoiceChip(
+                              selected: selectedCategoryIdx == i,
+                              showCheckmark: false,
+                              selectedColor:
+                                  categories[i].accent.withValues(alpha: 0.22),
+                              side: BorderSide(
+                                color: selectedCategoryIdx == i
+                                    ? categories[i].accent
+                                    : Colors.blueGrey.withValues(alpha: 0.25),
+                                width: selectedCategoryIdx == i ? 1.6 : 1.0,
+                              ),
+                              label: Text(
+                                categories[i].tabLabel,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: selectedCategoryIdx == i
+                                      ? const Color(0xFF0F172A)
+                                      : const Color(0xFF475569),
+                                ),
+                              ),
+                              onSelected: (_) => setDialogState(
+                                () => selectedCategoryIdx = i,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    // Live Dynamic Crown Holder Banner (transfers automatically if someone passes #1!)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [
+                            const Color(0xFF0F172A),
+                            activeCat.accent.withValues(alpha: 0.28),
+                          ],
                         ),
-                      )
-                    : ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: sorted.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (ctx, idx) {
-                          final entry = sorted[idx];
-                          final rankLabel = idx == 0
-                              ? '🏆'
-                              : idx == 1
-                                  ? '🥈'
-                                  : idx == 2
-                                      ? '🥉'
-                                      : '#${idx + 1}';
-                          final isMe =
-                              _currentStudentName.trim().isNotEmpty &&
-                              entry.studentName.trim().toLowerCase() ==
-                                  _currentStudentName.trim().toLowerCase();
-                          final details = <String>[
-                            '${entry.lessonsCompleted} task(s) • ⭐ ${entry.totalStars}',
-                            if (entry.studentClass.trim().isNotEmpty)
-                              'Class ${entry.studentClass.trim()}',
-                            if (entry.dateOfBirth.trim().isNotEmpty)
-                              'DOB: ${entry.dateOfBirth.trim()}',
-                            if (entry.joinedAt != null)
-                              'Joined: ${_formatReadableDateTime(entry.joinedAt)}',
-                          ].join(' • ');
-                          return Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: isCompact ? 6 : 8,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isMe ? const Color(0xFFEFF6FF) : null,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: activeCat.accent.withValues(alpha: 0.7),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          AnimatedBadgeEmblemWidget(
+                            badge: badgeDefFor(activeCat.badgeId),
+                            unlocked: topLeader != null,
+                            size: 50,
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Container(
-                                  width: isCompact ? 28 : 34,
-                                  height: isCompact ? 28 : 34,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: idx == 0
-                                        ? Colors.amber.shade100
-                                        : idx == 1
-                                            ? Colors.blueGrey.shade100
-                                            : idx == 2
-                                                ? Colors.orange.shade100
-                                                : Colors.indigo.shade50,
-                                    borderRadius: BorderRadius.circular(9),
-                                  ),
-                                  child: Text(
-                                    rankLabel,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                      fontSize: isCompact ? 11.5 : 13,
-                                    ),
+                                Text(
+                                  'LIVE #1 CROWN • ${activeCat.crownTitle}',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.8,
+                                    color: activeCat.accent,
                                   ),
                                 ),
-                                SizedBox(width: isCompact ? 6 : 10),
-                                _buildLeaderboardEntryAvatar(
-                                  entry,
-                                  radius: isCompact ? 15 : 20,
-                                ),
-                                SizedBox(width: isCompact ? 8 : 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        entry.studentName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        details,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 11.5),
-                                      ),
-                                    ],
+                                const SizedBox(height: 2),
+                                Text(
+                                  topLeader != null
+                                      ? '${topLeader.studentName} (${scoreForCategory(topLeader, selectedCategoryIdx)} ${activeCat.scoreUnit})'
+                                      : 'Unclaimed — Be the first to take #1!',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: isCompact ? 7 : 10,
-                                    vertical: isCompact ? 4 : 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.indigo.shade50,
-                                    borderRadius: BorderRadius.circular(16),
-                                    border:
-                                        Border.all(color: Colors.indigo.shade100),
-                                  ),
-                                  child: Text(
-                                    '${entry.totalPoints} pts',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                      color: Colors.indigo,
-                                      fontSize: isCompact ? 11.5 : 12.5,
-                                    ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Live title: transfers automatically if a classmate passes #1!',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.white.withValues(alpha: 0.72),
                                   ),
                                 ),
-                                if (_canTeacherEdit)
-                                  IconButton(
-                                    tooltip: 'Delete Student Profile',
-                                    padding: EdgeInsets.zero,
-                                    constraints: BoxConstraints(
-                                      minWidth: isCompact ? 30 : 38,
-                                      minHeight: isCompact ? 30 : 38,
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                    icon: Icon(
-                                      Icons.delete_outline,
-                                      size: isCompact ? 18 : 20,
-                                      color: Colors.red.shade600,
-                                    ),
-                                    onPressed: () async {
-                                      await _deleteStudentProfile(
-                                        entry.studentName,
-                                      );
-                                      if (!ctx.mounted) return;
-                                      setDialogState(() {});
-                                    },
-                                  ),
                               ],
                             ),
-                          );
-                        },
+                          ),
+                        ],
                       ),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: sorted.isEmpty
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(24.0),
+                                child: Text(
+                                  'No quiz scores recorded yet! Complete a quiz, Read Along, or game to earn points and claim a live crown badge.',
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: sorted.length,
+                              separatorBuilder: (_, __) =>
+                                  const Divider(height: 1),
+                              itemBuilder: (ctx, idx) {
+                                final entry = sorted[idx];
+                                final catScore = scoreForCategory(
+                                  entry,
+                                  selectedCategoryIdx,
+                                );
+                                final rankLabel = idx == 0
+                                    ? '🏆'
+                                    : idx == 1
+                                        ? '🥈'
+                                        : idx == 2
+                                            ? '🥉'
+                                            : '#${idx + 1}';
+                                final isMe =
+                                    _currentStudentName.trim().isNotEmpty &&
+                                        entry.studentName.trim().toLowerCase() ==
+                                            _currentStudentName
+                                                .trim()
+                                                .toLowerCase();
+                                final crownPills = <Widget>[
+                                  if (entry.unlockedBadges
+                                      .contains('top_of_month'))
+                                    buildInlineCrownPill(
+                                      'top_of_month',
+                                      'TOP OF MONTH',
+                                      const Color(0xFFF59E0B),
+                                    ),
+                                  if (entry.unlockedBadges
+                                      .contains('top_student_week'))
+                                    buildInlineCrownPill(
+                                      'top_student_week',
+                                      'TOP OF WEEK',
+                                      const Color(0xFF64748B),
+                                    ),
+                                  if (entry.unlockedBadges
+                                      .contains('best_reader'))
+                                    buildInlineCrownPill(
+                                      'best_reader',
+                                      'BEST READER',
+                                      const Color(0xFF0EA5E9),
+                                    ),
+                                  if (entry.unlockedBadges
+                                      .contains('top_gamer'))
+                                    buildInlineCrownPill(
+                                      'top_gamer',
+                                      'TOP GAMER',
+                                      const Color(0xFF8B5CF6),
+                                    ),
+                                  if (entry.unlockedBadges
+                                      .contains('top_tester'))
+                                    buildInlineCrownPill(
+                                      'top_tester',
+                                      'TOP TESTER',
+                                      const Color(0xFF10B981),
+                                    ),
+                                ];
+                                final details = <String>[
+                                  '${entry.lessonsCompleted} task(s) • ⭐ ${entry.totalStars}',
+                                  if (entry.studentClass.trim().isNotEmpty)
+                                    'Class ${entry.studentClass.trim()}',
+                                  if (selectedCategoryIdx != 0)
+                                    'Total: ${entry.totalPoints} pts',
+                                ].join(' • ');
+                                return Container(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: isCompact ? 6 : 8,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isMe
+                                        ? const Color(0xFFEFF6FF)
+                                        : (idx == 0 && catScore > 0
+                                            ? activeCat.accent
+                                                .withValues(alpha: 0.08)
+                                            : null),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
+                                    children: [
+                                      Container(
+                                        width: isCompact ? 28 : 34,
+                                        height: isCompact ? 28 : 34,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: idx == 0
+                                              ? Colors.amber.shade100
+                                              : idx == 1
+                                                  ? Colors.blueGrey.shade100
+                                                  : idx == 2
+                                                      ? Colors.orange.shade100
+                                                      : Colors.indigo.shade50,
+                                          borderRadius:
+                                              BorderRadius.circular(9),
+                                        ),
+                                        child: Text(
+                                          rankLabel,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: isCompact ? 11.5 : 13,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(width: isCompact ? 6 : 10),
+                                      _buildLeaderboardEntryAvatar(
+                                        entry,
+                                        radius: isCompact ? 15 : 20,
+                                      ),
+                                      SizedBox(width: isCompact ? 8 : 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              entry.studentName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                                fontFamilyFallback:
+                                                    kKhmerNameFontFallback,
+                                              ),
+                                            ),
+                                            if (crownPills.isNotEmpty)
+                                              Wrap(children: crownPills),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              details,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontSize: 11.5),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: isCompact ? 7 : 10,
+                                          vertical: isCompact ? 4 : 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: activeCat.accent
+                                              .withValues(alpha: 0.14),
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                          border: Border.all(
+                                            color: activeCat.accent
+                                                .withValues(alpha: 0.40),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '$catScore ${activeCat.scoreUnit}',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            color: selectedCategoryIdx == 0
+                                                ? Colors.indigo
+                                                : const Color(0xFF0F172A),
+                                            fontSize: isCompact ? 11 : 12,
+                                          ),
+                                        ),
+                                      ),
+                                      if (_canTeacherEdit)
+                                        IconButton(
+                                          tooltip: 'Delete Student Profile',
+                                          padding: EdgeInsets.zero,
+                                          constraints: BoxConstraints(
+                                            minWidth: isCompact ? 30 : 38,
+                                            minHeight: isCompact ? 30 : 38,
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                          icon: Icon(
+                                            Icons.delete_outline,
+                                            size: isCompact ? 18 : 20,
+                                            color: Colors.red.shade600,
+                                          ),
+                                          onPressed: () async {
+                                            await _deleteStudentProfile(
+                                              entry.studentName,
+                                            );
+                                            if (!ctx.mounted) return;
+                                            _recomputeDynamicLeaderBadges();
+                                            setDialogState(() {});
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -4808,22 +5454,32 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
         ? _deviceInstallId.trim().toUpperCase()
         : 'EG11-DEVICE';
     final keyCtrl = TextEditingController();
+    final promoCtrl = TextEditingController();
     String? errText;
+    String? promoErr;
+    bool promoApplied = false;
 
     final unlocked = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
+        builder: (ctx, setDialogState) {
+          final proPrice = promoApplied ? '\$1.50' : '\$3.00';
+          return AlertDialog(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
           ),
-          title: const Row(
+          title: Row(
             children: [
-              Text('👑 ', style: TextStyle(fontSize: 22)),
+              const Text('👑 ', style: TextStyle(fontSize: 22)),
               Expanded(
                 child: Text(
-                  'Upgrade to PRO (\$3.00)',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                  promoApplied
+                      ? 'Upgrade to PRO ($proPrice • 50% OFF)'
+                      : 'Upgrade to PRO (\$3.00)',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 18,
+                  ),
                 ),
               ),
             ],
@@ -4838,21 +5494,28 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFFBEB),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFFDE68A)),
+                    border: Border.all(
+                      color: promoApplied
+                          ? const Color(0xFF16A34A)
+                          : const Color(0xFFFDE68A),
+                      width: promoApplied ? 1.8 : 1.0,
+                    ),
                   ),
-                  child: const Column(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'One-Time \$3.00 via ABA PayWay (Money Only)',
-                        style: TextStyle(
+                        promoApplied
+                            ? 'One-Time $proPrice via ABA PayWay (50% OFF — $kBakanPromoCode)'
+                            : 'One-Time \$3.00 via ABA PayWay (Money Only)',
+                        style: const TextStyle(
                           fontWeight: FontWeight.w900,
                           fontSize: 13,
                           color: Color(0xFF92400E),
                         ),
                       ),
-                      SizedBox(height: 6),
-                      Text(
+                      const SizedBox(height: 6),
+                      const Text(
                         '• Exclusive Khmer Royal Style Theme\n• Custom Photo Wallpapers & Gold PRO Badge\n• 100% Ad-Free & Fair Learning (no pay-to-win)',
                         style: TextStyle(
                           fontSize: 12.5,
@@ -4863,6 +5526,72 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                     ],
                   ),
                 ),
+                if (kEnableBakanPromoCode) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: promoCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: InputDecoration(
+                            labelText: 'Promo Code (Optional — Bakan HS)',
+                            hintText: '50% off promo code',
+                            prefixIcon: const Icon(
+                              Icons.local_offer_rounded,
+                              size: 18,
+                            ),
+                            errorText: promoErr,
+                            isDense: true,
+                            border: const OutlineInputBorder(),
+                          ),
+                          onChanged: (_) {
+                            if (promoErr != null) {
+                              setDialogState(() => promoErr = null);
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () {
+                          if (promoApplied) {
+                            setDialogState(() {
+                              promoApplied = false;
+                              promoErr = null;
+                              promoCtrl.clear();
+                            });
+                            return;
+                          }
+                          if (isValidBakanPromoCode(promoCtrl.text)) {
+                            setDialogState(() {
+                              promoApplied = true;
+                              promoErr = null;
+                            });
+                          } else {
+                            setDialogState(() {
+                              promoApplied = false;
+                              promoErr = 'Invalid promo code';
+                            });
+                          }
+                        },
+                        child: Text(promoApplied ? 'Remove' : 'Apply'),
+                      ),
+                    ],
+                  ),
+                  if (promoApplied)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 5),
+                      child: Text(
+                        '✓ 50% OFF applied for Bakan High School (\$3.00 → \$1.50)!',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF15803D),
+                        ),
+                      ),
+                    ),
+                ],
                 const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -4934,9 +5663,11 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                     }
                   },
                   icon: const Icon(Icons.payment_rounded, size: 19),
-                  label: const Text(
-                    'Pay \$3.00 Online with ABA PayWay',
-                    style: TextStyle(fontWeight: FontWeight.w900),
+                  label: Text(
+                    promoApplied
+                        ? 'Pay \$1.50 Online with ABA PayWay (50% OFF)'
+                        : 'Pay \$3.00 Online with ABA PayWay',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -4974,10 +5705,12 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
               child: const Text('Activate PRO'),
             ),
           ],
-        ),
+        );
+        },
       ),
     );
     keyCtrl.dispose();
+    promoCtrl.dispose();
 
     if (unlocked == true && mounted) {
       final sig = computeProIntegritySignature(
@@ -5146,6 +5879,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       _studentGmailPhotoUrl = '';
       _studentAvatarEmoji = '';
       _studentHeroSkinId = '';
+      _studentAvatarCustomization = const AvatarCustomization();
+      kActiveStudentAvatarCustomization.value = const AvatarCustomization();
       _equippedBadgeIds = [];
       _profileSetupCompleted = false;
       _openedParentUnitNumber = null;
@@ -5191,10 +5926,19 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     setState(() {
       _submissions.add(record);
       _knownSubmissionIds.add(record.id);
+      globalSubmissionsNotifier.value = List.from(_submissions);
       final entry = _ensureCurrentStudentLeaderboardEntry();
       if (entry != null) {
         prevTotalPoints = entry.totalPoints;
         entry.totalPoints += pointsEarned;
+        entry.gameScore += pointsEarned;
+        final nowMonthKey = _currentMonthKey();
+        if (entry.monthlyScoreKey != nowMonthKey) {
+          entry.monthlyScoreKey = nowMonthKey;
+          entry.monthlyScore = pointsEarned;
+        } else {
+          entry.monthlyScore += pointsEarned;
+        }
         updatedTotalPoints = entry.totalPoints;
         entry.totalStars += starsEarned;
         entry.updatedAt = DateTime.now();
@@ -5205,6 +5949,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           maxPossible: 15,
         );
       }
+      _recomputeDynamicLeaderBadges();
       _leaderboard.sort((a, b) => b.totalPoints.compareTo(a.totalPoints));
       globalLeaderboardNotifier.value = List.from(_leaderboard);
     });
@@ -5952,6 +6697,12 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
             setState(() => _studentHeroSkinId = skinId);
             unawaited(_persistSettings());
           },
+          onSaveAvatarCustomization: (json) {
+            final next = AvatarCustomization.fromJson(json);
+            setState(() => _studentAvatarCustomization = next);
+            kActiveStudentAvatarCustomization.value = next;
+            unawaited(_persistSettings());
+          },
           onUpgradeToPro: _openProUpgradeDialog,
           onTakeSelfiePhoto: () async {
             final picked = await ImagePicker().pickImage(
@@ -6076,6 +6827,18 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
               ),
             );
           },
+          onAddNewProfile: () async {
+            if (_isStudentOnlyDevice) {
+              final ok = await _verifyTeacherCodeForProfile(
+                fromContext: context,
+              );
+              if (!ok || !mounted) return;
+            }
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+            _startAddNewStudentProfile();
+          },
           backgroundColor: _bgColor,
           customBgImagePath: _customBgImagePath,
           avatarBuilder: ({
@@ -6108,15 +6871,16 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           onPickProfilePhoto: () async {
             final picked = await ImagePicker().pickImage(
               source: ImageSource.gallery,
-              maxWidth: 128,
-              maxHeight: 128,
-              imageQuality: 65,
+              maxWidth: 320,
+              maxHeight: 320,
+              imageQuality: 82,
             );
             if (picked == null) return null;
             final bytes = await picked.readAsBytes();
             final encoded = bytes.isNotEmpty ? base64Encode(bytes) : '';
-            final saved =
-                await _syncService.copyTeacherImageToBank(picked.path);
+            final saved = kIsWeb
+                ? ''
+                : await _syncService.copyTeacherImageToBank(picked.path);
             return (
               path: saved.isNotEmpty ? saved : picked.path,
               base64: encoded,
@@ -8141,13 +8905,16 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
     }).toList();
   }
 
-  Future<void> _maybeShowStartupPendingHomeworkDialog() async {
-    if (!_isStudentOnlyDevice ||
-        _isOnboardingGateActive ||
-        _startupHomeworkReminderShown ||
-        !mounted) {
+  Future<void> _maybeShowStartupPendingHomeworkDialog({
+    bool force = false,
+  }) async {
+    if (!force &&
+        (!_isStudentOnlyDevice ||
+            _isOnboardingGateActive ||
+            _startupHomeworkReminderShown)) {
       return;
     }
+    if (!mounted) return;
     final pending = _activePendingHomeworksForStudent();
     if (pending.isEmpty) return;
     _startupHomeworkReminderShown = true;
@@ -9671,6 +10438,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
       },
       onOpenHomework: _openHomeworkAndScoresCenterDialog,
       onLaunchHomework: _launchAssignedHomework,
+      onShowPendingPopup: () => _maybeShowStartupPendingHomeworkDialog(force: true),
       onOpenAnnouncements: _openAnnouncementsDialog,
     );
   }
@@ -11949,6 +12717,8 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           customTasks: _customLessonTasks,
           homeworks: _homeworks,
           submissions: _submissions,
+          homeworksListenable: globalHomeworksNotifier,
+          submissionsListenable: globalSubmissionsNotifier,
           leaderboard: _leaderboard,
           classRoster: _classRoster,
           isTeacherMode: canTeacherManageHomework,
@@ -11989,6 +12759,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                   setState(() {
                     _homeworks.insert(0, newHw);
                     _knownHomeworkIds.add(newHw.id);
+                    globalHomeworksNotifier.value = List.from(_homeworks);
                   });
                   await _syncService.saveHomeworksLocally(
                     _homeworks,
@@ -12008,6 +12779,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                       _homeworks.insert(0, updatedHw);
                     }
                     _knownHomeworkIds.add(updatedHw.id);
+                    globalHomeworksNotifier.value = List.from(_homeworks);
                   });
                   await _syncService.saveHomeworksLocally(
                     _homeworks,
@@ -12020,6 +12792,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
               : (hwId) async {
                   setState(() {
                     _homeworks.removeWhere((h) => h.id == hwId);
+                    globalHomeworksNotifier.value = List.from(_homeworks);
                   });
                   await _syncService.saveHomeworksLocally(_homeworks);
                   await _saveAndSync();
@@ -12106,9 +12879,13 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                 }
                 globalLeaderboardNotifier.value = List.from(_leaderboard);
               }
+              globalSubmissionsNotifier.value = List.from(_submissions);
             });
 
-            await _syncService.saveSubmissionsLocally(_submissions);
+            await _syncService.recordAndPublishStudentSubmission(
+              submission,
+              teacherIpHint: _teacherIpHint,
+            );
             await _syncService.saveClassRosterLocally(_classRoster);
             await _syncService.saveLeaderboardLocally(
               _leaderboard,
@@ -13147,6 +13924,11 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   }
 
   void _launchUnitTestScreen(UnitTestModel test) {
+    final hasPlayedBefore = hasPriorAttemptForStudentItem(
+      _submissions,
+      studentName: _currentStudentName,
+      itemId: test.id,
+    );
     Navigator.push(
       context,
       buildSmoothPageRoute(
@@ -13157,7 +13939,9 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
           backgroundImagePath: _customBgImagePath,
           initialVoiceMode: _voiceMode,
           initialLockoutUntilMs: _appSwitchLockoutUntilMs,
-          onAbandonedWithPenalty: () => _applyEarlyExitPenalty(test.title),
+          onAbandonedWithPenalty: hasPlayedBefore
+              ? null
+              : () => _applyEarlyExitPenalty(test.title, itemId: test.id),
           onAppSwitchLockoutTriggered: (untilMs) {
             if (mounted) {
               setState(() => _appSwitchLockoutUntilMs = untilMs);
@@ -14129,7 +14913,6 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                                   'Unit $_selectedUnitId Flip Flashcards',
                               pointsEarned: score,
                               maxPoints: maxScore,
-                              extraBadgeId: 'blitz_master',
                             );
                           },
                           onCompleted: (score, maxScore) {
@@ -14140,7 +14923,6 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                               itemTitle: 'Unit $_selectedUnitId Word Blitz',
                               pointsEarned: score,
                               maxPoints: maxScore,
-                              extraBadgeId: 'blitz_master',
                             );
                           },
                         ),
@@ -15643,6 +16425,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   }
 
   void _returnToParentUnitDetailGrid() {
+    unawaited(stopSpeakingAloud());
     final activeSubId = _openedUnitId ?? _selectedUnitId;
     final resolvedParent = _unitNumberOf(activeSubId) > 0
         ? _unitNumberOf(activeSubId)
@@ -15656,6 +16439,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
   }
 
   void _returnToAllUnitsHub() {
+    unawaited(stopSpeakingAloud());
     final lastUnitId = _openedUnitId ?? _selectedUnitId;
     final lastParentNum = _openedParentUnitNumber ??
         (_unitNumberOf(lastUnitId) > 0 ? _unitNumberOf(lastUnitId) : null);
@@ -18597,15 +19381,36 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                         key: ValueKey<String>(
                           'parent_unit_$_openedParentUnitNumber',
                         ),
-                        child: _buildParentUnitDetailGridView(
-                          _openedParentUnitNumber!,
+                        child: _UnitOverlayNavWrapper(
+                          showFloatingCloseButton: !Platform.isAndroid &&
+                              (_isStudentOnlyDevice || !Platform.isWindows),
+                          closeTooltip: 'Close Unit',
+                          onNavigateBack: () {
+                            _returnToAllUnitsHub();
+                            if (_hapticsEnabled) {
+                              HapticFeedback.selectionClick();
+                            }
+                          },
+                          child: _buildParentUnitDetailGridView(
+                            _openedParentUnitNumber!,
+                          ),
                         ),
                       )
                     : KeyedSubtree(
                         key: ValueKey<String>(
                           _openedUnitId ?? 'all_units_hub',
                         ),
-                        child: NotificationListener<ScrollMetricsNotification>(
+                        child: _UnitOverlayNavWrapper(
+                          showFloatingCloseButton: !Platform.isAndroid &&
+                              (_isStudentOnlyDevice || !Platform.isWindows),
+                          closeTooltip: 'Close Lesson',
+                          onNavigateBack: () {
+                            _returnToParentUnitDetailGrid();
+                            if (_hapticsEnabled) {
+                              HapticFeedback.selectionClick();
+                            }
+                          },
+                          child: NotificationListener<ScrollMetricsNotification>(
                           onNotification: (notification) {
                             if (notification.metrics.axis == Axis.vertical &&
                                 notification.depth == 0 &&
@@ -18834,7 +19639,12 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                                                         child: backToParentButton,
                                                       ),
                                                       const SizedBox(width: 8),
-                                                      unitGamesBadge,
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(right: 46),
+                                                        child: unitGamesBadge,
+                                                      ),
                                                     ],
                                                   ),
                                                 );
@@ -19343,6 +20153,7 @@ class _CategoryDashboardScreenState extends State<CategoryDashboardScreen>
                       ],
                     ),
                   ),
+                ),
                 ),
                 ),
           ),
@@ -20191,14 +21002,24 @@ class _StudentPronunciationQuizScreenState
   bool _wordRevealed = false;
   bool _pronouncedCorrectly = false;
   late VoiceRecognitionMode _activeVoiceMode;
+  bool _manualOfflineSelected = false;
   String _spokenText = '';
+  Timer? _autoAdvanceTimer;
 
   VocabWord get _currentWord => widget.category.words[_currentIndex];
 
   @override
   void initState() {
     super.initState();
-    _activeVoiceMode = widget.voiceMode;
+    _activeVoiceMode = normalizeVoiceMode(widget.voiceMode);
+    _manualOfflineSelected = _activeVoiceMode == VoiceRecognitionMode.offline;
+  }
+
+  @override
+  void dispose() {
+    _autoAdvanceTimer?.cancel();
+    unawaited(stopSpeakingAloud());
+    super.dispose();
   }
 
   /// Speaks the correct pronunciation aloud using natural neural voice.
@@ -20237,11 +21058,13 @@ class _StudentPronunciationQuizScreenState
       return;
     }
 
-    final modeLabel = _activeVoiceMode == VoiceRecognitionMode.online
-        ? 'Online'
-        : _activeVoiceMode == VoiceRecognitionMode.offline
-            ? 'Offline'
-            : 'Online+Offline';
+    final effectiveMode = _manualOfflineSelected
+        ? VoiceRecognitionMode.offline
+        : await resolveEffectiveVoiceMode(VoiceRecognitionMode.online);
+    if (!mounted) return;
+    _activeVoiceMode = effectiveMode;
+    final modeLabel =
+        _activeVoiceMode == VoiceRecognitionMode.offline ? 'Offline' : 'Online';
 
     setState(() {
       _isListening = true;
@@ -20275,6 +21098,7 @@ class _StudentPronunciationQuizScreenState
         if (matchedCandidate != null) {
           _speech.stop();
           playAppSoundEffect('correct');
+          final idxAtAnswer = _currentIndex;
           setState(() {
             _isListening = false;
             _spokenText = '${_currentWord.word} ✓';
@@ -20283,6 +21107,11 @@ class _StudentPronunciationQuizScreenState
             }
             _wordRevealed = true;
             _pronouncedCorrectly = true;
+          });
+          _autoAdvanceTimer?.cancel();
+          _autoAdvanceTimer = Timer(const Duration(milliseconds: 1400), () {
+            if (!mounted || _currentIndex != idxAtAnswer) return;
+            _nextWord();
           });
           return;
         }
@@ -20324,30 +21153,37 @@ class _StudentPronunciationQuizScreenState
     }
 
     final targetNorm = _normalizeSpelling(cleanTarget);
-    final targetPhonetic = _phoneticCode(targetNorm);
+    final spokenList = cleanSpoken
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    final targetWordCount = cleanTarget
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .length;
+    if (spokenList.length > targetWordCount + 2) {
+      return false;
+    }
 
     final words = <String>{
-      ...cleanSpoken.split(RegExp(r'\s+')),
+      ...spokenList,
       cleanSpoken.replaceAll(' ', ''),
     };
     for (final rawWord in words) {
       if (rawWord.isEmpty) continue;
       final w = _normalizeSpelling(rawWord);
       if (w == targetNorm ||
-          w == '${targetNorm}s' ||
-          '${w}s' == targetNorm ||
-          w == '${targetNorm}es' ||
-          '${w}es' == targetNorm) {
+          (targetNorm.length >= 4 &&
+              (w == '${targetNorm}s' ||
+                  '${w}s' == targetNorm ||
+                  w == '${targetNorm}es' ||
+                  '${w}es' == targetNorm))) {
         return true;
       }
-      // Phonetic code match (handles pyjamas/pajamas, blouse/blows, shorts/short)
-      if (targetPhonetic.length >= 2 && _phoneticCode(w) == targetPhonetic) {
-        return true;
-      }
-      // Forgiving edit distance for multi-syllable words
-      final allowedDistance = targetNorm.length >= 6 ? 3 : 2;
-      if (targetNorm.length >= 4 &&
-          _editDistance(w, targetNorm) <= allowedDistance) {
+      if (targetNorm.length >= 7 &&
+          w.length >= 6 &&
+          w[0] == targetNorm[0] &&
+          _editDistance(w, targetNorm) <= 1) {
         return true;
       }
     }
@@ -20436,6 +21272,7 @@ class _StudentPronunciationQuizScreenState
   }
 
   void _nextWord() {
+    _autoAdvanceTimer?.cancel();
     if (_currentIndex + 1 < widget.category.words.length) {
       setState(() {
         _currentIndex++;
@@ -20477,20 +21314,20 @@ class _StudentPronunciationQuizScreenState
         actions: [
           PopupMenuButton<VoiceRecognitionMode>(
             tooltip: 'Switch Voice Recognition Mode',
-            initialValue: _activeVoiceMode,
-            onSelected: (mode) => setState(() => _activeVoiceMode = mode),
+            initialValue: normalizeVoiceMode(_activeVoiceMode),
+            onSelected: (mode) => setState(() {
+              _activeVoiceMode = normalizeVoiceMode(mode);
+              _manualOfflineSelected =
+                  _activeVoiceMode == VoiceRecognitionMode.offline;
+            }),
             itemBuilder: (_) => const [
               PopupMenuItem(
-                value: VoiceRecognitionMode.combined,
-                child: Text('Mode: Online & Offline Combined'),
-              ),
-              PopupMenuItem(
                 value: VoiceRecognitionMode.online,
-                child: Text('Mode: Online Recognition'),
+                child: Text('Online'),
               ),
               PopupMenuItem(
                 value: VoiceRecognitionMode.offline,
-                child: Text('Mode: Offline Recognition'),
+                child: Text('Offline'),
               ),
             ],
             child: Padding(
@@ -20498,11 +21335,9 @@ class _StudentPronunciationQuizScreenState
               child: Chip(
                 avatar: const Icon(Icons.settings_voice, size: 16),
                 label: Text(
-                  _activeVoiceMode == VoiceRecognitionMode.online
-                      ? 'Online'
-                      : _activeVoiceMode == VoiceRecognitionMode.offline
-                          ? 'Offline'
-                          : 'Online+Offline',
+                  _activeVoiceMode == VoiceRecognitionMode.offline
+                      ? 'Offline'
+                      : 'Online',
                 ),
               ),
             ),
@@ -20637,7 +21472,7 @@ class _StudentPronunciationQuizScreenState
                           },
                           child: const Text('Reveal / Skip'),
                         ),
-                        if (_wordRevealed)
+                        if (_wordRevealed && !_pronouncedCorrectly)
                           FilledButton.tonalIcon(
                             onPressed: _nextWord,
                             icon: const Icon(Icons.arrow_forward),
@@ -20729,7 +21564,7 @@ Widget _buildHomeGameFeedbackBanner({
           ],
         ),
       ),
-      if (checked) ...[
+      if (checked && !isCorrect) ...[
         const SizedBox(height: 12),
         FilledButton.icon(
           onPressed: onNext,
@@ -20786,6 +21621,7 @@ class _WordSpellingGameScreenState extends State<WordSpellingGameScreen> {
   bool _checked = false;
   bool _isCorrect = false;
   late Set<int> _hintIndices;
+  Timer? _autoAdvanceTimer;
 
   VocabWord get _currentWord => _roundWords[_currentIndex];
 
@@ -20798,6 +21634,7 @@ class _WordSpellingGameScreenState extends State<WordSpellingGameScreen> {
 
   @override
   void dispose() {
+    _autoAdvanceTimer?.cancel();
     _inputController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -20881,6 +21718,7 @@ class _WordSpellingGameScreenState extends State<WordSpellingGameScreen> {
     playAppSoundEffect(correct ? 'correct' : 'wrong');
 
     if (correct) {
+      final idxAtAnswer = _currentIndex;
       setState(() {
         _checked = true;
         _isCorrect = true;
@@ -20889,12 +21727,18 @@ class _WordSpellingGameScreenState extends State<WordSpellingGameScreen> {
         }
       });
       speakWordAloud(target);
+      _autoAdvanceTimer?.cancel();
+      _autoAdvanceTimer = Timer(const Duration(milliseconds: 1400), () {
+        if (!mounted || _currentIndex != idxAtAnswer) return;
+        _advanceToNext();
+      });
     } else if (_wrongAttempts + 1 < 3) {
       setState(() {
         _wrongAttempts++;
       });
       _focusNode.requestFocus();
     } else {
+      _autoAdvanceTimer?.cancel();
       setState(() {
         _wrongAttempts = 3;
         _checked = true;
@@ -20905,6 +21749,7 @@ class _WordSpellingGameScreenState extends State<WordSpellingGameScreen> {
   }
 
   void _advanceToNext() {
+    _autoAdvanceTimer?.cancel();
     if (_currentIndex + 1 < _roundWords.length) {
       setState(() {
         _currentIndex++;
@@ -21288,6 +22133,7 @@ class _PictureSpeedQuizScreenState extends State<PictureSpeedQuizScreen>
     final isCorrect = chosen != null && chosen.toLowerCase() == target;
     playAppSoundEffect(isCorrect ? 'correct' : 'wrong');
 
+    final idxAtAnswer = _currentIndex;
     setState(() {
       _answered = true;
       _selectedOption = chosen;
@@ -21295,25 +22141,32 @@ class _PictureSpeedQuizScreenState extends State<PictureSpeedQuizScreen>
     });
 
     _advanceTimer?.cancel();
-    _advanceTimer = Timer(
-      Duration(milliseconds: isCorrect ? 1500 : 1200),
-      () {
-        if (!mounted) return;
-        if (_currentIndex + 1 < _roundWords.length) {
-          setState(() {
-            _currentIndex++;
-            _answered = false;
-            _selectedOption = null;
-            _prepareChoices();
-          });
-          _timerController.reset();
-          _timerController.forward();
-        } else {
-          widget.onRoundCompleted(_score, _roundWords.length);
-          _showRoundCompleteDialog();
-        }
-      },
-    );
+    if (isCorrect) {
+      _advanceTimer = Timer(
+        const Duration(milliseconds: 1400),
+        () {
+          if (!mounted || _currentIndex != idxAtAnswer) return;
+          _advanceToNext();
+        },
+      );
+    }
+  }
+
+  void _advanceToNext() {
+    _advanceTimer?.cancel();
+    if (_currentIndex + 1 < _roundWords.length) {
+      setState(() {
+        _currentIndex++;
+        _answered = false;
+        _selectedOption = null;
+        _prepareChoices();
+      });
+      _timerController.reset();
+      _timerController.forward();
+    } else {
+      widget.onRoundCompleted(_score, _roundWords.length);
+      _showRoundCompleteDialog();
+    }
   }
 
   void _showRoundCompleteDialog() {
@@ -21439,7 +22292,18 @@ class _PictureSpeedQuizScreenState extends State<PictureSpeedQuizScreen>
                     if (_answered &&
                         _selectedOption != null &&
                         _selectedOption!.toLowerCase() == target)
-                      _buildInlineCorrectFeedbackBanner(),
+                      _buildInlineCorrectFeedbackBanner()
+                    else if (_answered) ...[
+                      _buildHomeGameFeedbackBanner(
+                        checked: true,
+                        isCorrect: false,
+                        wrongAttempts: 3,
+                        correctWord: target,
+                        hasNextWord: _currentIndex + 1 < total,
+                        onNext: _advanceToNext,
+                      ),
+                      const SizedBox(height: 14),
+                    ],
 
                     // 4 Options Grid (2x2)
                     GridView.builder(
@@ -21544,6 +22408,7 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
   String? _selectedChoiceId;
   final Set<String> _wrongChoiceIds = <String>{};
   late List<VocabWord> _choices;
+  Timer? _autoAdvanceTimer;
 
   VocabWord get _currentWord => _roundWords[_currentIndex];
 
@@ -21555,6 +22420,13 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       speakWordAloud(_currentWord.word);
     });
+  }
+
+  @override
+  void dispose() {
+    _autoAdvanceTimer?.cancel();
+    unawaited(stopSpeakingAloud());
+    super.dispose();
   }
 
   void _buildRound() {
@@ -21611,6 +22483,7 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
     playAppSoundEffect(correct ? 'correct' : 'wrong');
 
     if (correct) {
+      final idxAtAnswer = _currentIndex;
       setState(() {
         _answered = true;
         _isCorrect = true;
@@ -21619,6 +22492,11 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
           _score++;
         }
       });
+      _autoAdvanceTimer?.cancel();
+      _autoAdvanceTimer = Timer(const Duration(milliseconds: 1400), () {
+        if (!mounted || _currentIndex != idxAtAnswer) return;
+        _advanceToNext();
+      });
     } else if (_wrongAttempts + 1 < 3) {
       setState(() {
         _wrongAttempts++;
@@ -21626,6 +22504,7 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
         _wrongChoiceIds.add(choice.id);
       });
     } else {
+      _autoAdvanceTimer?.cancel();
       setState(() {
         _wrongAttempts = 3;
         _answered = true;
@@ -21638,6 +22517,7 @@ class _AudioBingoGameScreenState extends State<AudioBingoGameScreen> {
   }
 
   void _advanceToNext() {
+    _autoAdvanceTimer?.cancel();
     if (_currentIndex + 1 < _roundWords.length) {
       setState(() {
         _currentIndex++;
@@ -21858,6 +22738,7 @@ class _ScrambledWordGameScreenState extends State<ScrambledWordGameScreen> {
   late List<String?> _placedLetters;
   late List<String> _availableTiles;
   late List<bool> _tileUsed;
+  Timer? _autoAdvanceTimer;
 
   VocabWord get _currentWord => _roundWords[_currentIndex];
 
@@ -21866,6 +22747,13 @@ class _ScrambledWordGameScreenState extends State<ScrambledWordGameScreen> {
     super.initState();
     _buildRound();
     _prepareCurrentWord();
+  }
+
+  @override
+  void dispose() {
+    _autoAdvanceTimer?.cancel();
+    unawaited(stopSpeakingAloud());
+    super.dispose();
   }
 
   void _buildRound() {
@@ -21966,6 +22854,7 @@ class _ScrambledWordGameScreenState extends State<ScrambledWordGameScreen> {
     playAppSoundEffect(correct ? 'correct' : 'wrong');
 
     if (correct) {
+      final idxAtAnswer = _currentIndex;
       setState(() {
         _checked = true;
         _isCorrect = true;
@@ -21974,11 +22863,17 @@ class _ScrambledWordGameScreenState extends State<ScrambledWordGameScreen> {
         }
       });
       speakWordAloud(target);
+      _autoAdvanceTimer?.cancel();
+      _autoAdvanceTimer = Timer(const Duration(milliseconds: 1400), () {
+        if (!mounted || _currentIndex != idxAtAnswer) return;
+        _advanceToNext();
+      });
     } else if (_wrongAttempts + 1 < 3) {
       setState(() {
         _wrongAttempts++;
       });
     } else {
+      _autoAdvanceTimer?.cancel();
       setState(() {
         _wrongAttempts = 3;
         _checked = true;
@@ -21989,6 +22884,7 @@ class _ScrambledWordGameScreenState extends State<ScrambledWordGameScreen> {
   }
 
   void _advanceToNext() {
+    _autoAdvanceTimer?.cancel();
     if (_currentIndex + 1 < _roundWords.length) {
       setState(() {
         _currentIndex++;
@@ -23546,6 +24442,7 @@ class _HomeHighlightCarousel extends StatefulWidget {
   final ValueChanged<bool> onToggleSound;
   final VoidCallback onOpenHomework;
   final void Function(HomeworkAssignment hw) onLaunchHomework;
+  final VoidCallback onShowPendingPopup;
   final VoidCallback onOpenAnnouncements;
 
   const _HomeHighlightCarousel({
@@ -23555,6 +24452,7 @@ class _HomeHighlightCarousel extends StatefulWidget {
     required this.onToggleSound,
     required this.onOpenHomework,
     required this.onLaunchHomework,
+    required this.onShowPendingPopup,
     required this.onOpenAnnouncements,
   });
 
@@ -23651,7 +24549,9 @@ class _HomeHighlightCarouselState extends State<_HomeHighlightCarousel> {
             : Icons.task_alt_rounded,
         actionLabel: pending.isNotEmpty ? 'Start Now' : 'View All',
         onTap: () {
-          if (nextHw != null) {
+          if (pending.length > 1) {
+            widget.onShowPendingPopup();
+          } else if (nextHw != null) {
             widget.onLaunchHomework(nextHw);
           } else {
             widget.onOpenHomework();
@@ -24493,7 +25393,6 @@ class _FirstTimeStudentOnboardingGateState
   String _avatarBase64 = '';
   String _gmailPhotoUrl = '';
   String _linkedGoogleAccount = 'Not signed in';
-  bool _useWithoutGmail = false;
   bool _isSigningInGoogle = false;
   String? _googleSignInError;
   bool _isSubmitting = false;
@@ -24578,7 +25477,6 @@ class _FirstTimeStudentOnboardingGateState
       _linkedGoogleAccount = 'Not signed in';
       _gmailPhotoUrl = '';
       _googleSignInError = message;
-      _useWithoutGmail = false;
     });
     await showGoogleAccountLockedDialog(context, message);
   }
@@ -24791,6 +25689,7 @@ class _FirstTimeStudentOnboardingGateState
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
                         color: selected ? accentColor : _kRegBlack,
+                        fontFamilyFallback: kKhmerNameFontFallback,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -24825,308 +25724,207 @@ class _FirstTimeStudentOnboardingGateState
     final classStudents = selectedClass == null
         ? const <SeedStudentProfile>[]
         : studentsForBakanClass(selectedClass);
-    final q = _studentSearchQuery.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? classStudents
-        : classStudents.where((s) {
-            return s.name.toLowerCase().contains(q) ||
-                s.studentId.toLowerCase().contains(q) ||
-                '${s.order}' == q;
-          }).toList();
+    final selectedStudentValue =
+        (_selectedSeedStudent != null &&
+                classStudents.contains(_selectedSeedStudent))
+            ? _selectedSeedStudent
+            : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text(
-          'Step 2: Choose Your Class (11A–11G) *',
-          style: TextStyle(
+        Text(
+          selectedClass == null
+              ? 'Step 2: Choose Your Class & Name *'
+              : 'Step 2: Class $selectedClass & Your Name (${classStudents.length} students) *',
+          style: const TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 13,
             color: _kRegDarkYellow,
           ),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: kDefaultSevenClasses.map((cls) {
-            final isSelected = _selectedBakanClass == cls;
-            return ChoiceChip(
-              key: Key('onboarding_class_$cls'),
-              label: Text(
-                cls,
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: isSelected ? Colors.white : _kRegBlack,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 4,
+              child: DropdownButtonFormField<String>(
+                key: const Key('onboarding_class_dropdown'),
+                initialValue: selectedClass,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Class *',
+                  hintText: '11A–11G',
+                  prefixIcon: const Icon(
+                    Icons.class_rounded,
+                    size: 18,
+                    color: _kRegBlue,
+                  ),
+                  errorText: _classError,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 12,
+                  ),
+                  border: const OutlineInputBorder(),
                 ),
-              ),
-              selected: isSelected,
-              selectedColor: _kRegBlue,
-              backgroundColor: const Color(0xFFFEF9C3),
-              side: BorderSide(
-                color: isSelected ? _kRegBlack : const Color(0xFFD97706),
-              ),
-              onSelected: (_) {
-                setState(() {
-                  _selectedBakanClass = cls;
-                  _selectedSeedStudent = null;
-                  _nameCtrl.clear();
-                  _classCtrl.text = cls;
-                  _selectedGender = '';
-                  _studentSearchQuery = '';
-                  _studentSearchCtrl.clear();
-                  _classError = null;
-                  _nameError = null;
-                });
-              },
-            );
-          }).toList(),
-        ),
-        if (_classError != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            _classError!,
-            style: TextStyle(
-              fontSize: 12,
-              color: Colors.red.shade700,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-        if (selectedClass != null) ...[
-          const SizedBox(height: 14),
-          Text(
-            'Step 3: Pick Your Name in Class $selectedClass (${classStudents.length} students) *',
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 13,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (_selectedSeedStudent != null) ...[
-            Container(
-              key: const Key('onboarding_selected_student_banner'),
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFECFDF5),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF86EFAC), width: 1.5),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.check_circle_rounded,
-                    color: Color(0xFF15803D),
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
+                items: kDefaultSevenClasses.map((cls) {
+                  return DropdownMenuItem<String>(
+                    key: Key('onboarding_class_$cls'),
+                    value: cls,
                     child: Text(
-                      '#${_selectedSeedStudent!.order} ${_selectedSeedStudent!.name} • Class ${_selectedSeedStudent!.className} • ID: ${_selectedSeedStudent!.studentId} • ${_selectedSeedStudent!.gender == 'ស' ? 'ស (Female)' : 'ប (Male)'}',
+                      cls,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 12.5,
                         fontWeight: FontWeight.w800,
-                        color: Color(0xFF166534),
+                        color: _kRegBlack,
                       ),
                     ),
-                  ),
-                ],
+                  );
+                }).toList(),
+                onChanged: (cls) {
+                  if (cls == null) return;
+                  setState(() {
+                    _selectedBakanClass = cls;
+                    _selectedSeedStudent = null;
+                    _nameCtrl.clear();
+                    _classCtrl.text = cls;
+                    _selectedGender = '';
+                    _studentSearchQuery = '';
+                    _studentSearchCtrl.clear();
+                    _classError = null;
+                    _nameError = null;
+                  });
+                },
               ),
             ),
-          ],
-          TextField(
-            key: const Key('onboarding_student_search'),
-            controller: _studentSearchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Search your Khmer name or ID...',
-              prefixIcon: const Icon(Icons.search, size: 19),
-              suffixIcon: _studentSearchQuery.isNotEmpty
-                  ? IconButton(
-                      tooltip: 'Clear search',
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () {
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 7,
+              child: DropdownButtonFormField<SeedStudentProfile>(
+                key: ValueKey(
+                  'onboarding_student_dropdown_${selectedClass ?? 'none'}',
+                ),
+                initialValue: selectedStudentValue,
+                isExpanded: true,
+                menuMaxHeight: 360,
+                decoration: InputDecoration(
+                  labelText: 'Student Name *',
+                  hintText: selectedClass == null
+                      ? 'Select class first'
+                      : 'Pick your name',
+                  prefixIcon: const Icon(
+                    Icons.person_rounded,
+                    size: 18,
+                    color: _kRegBlue,
+                  ),
+                  errorText: _nameError,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 12,
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+                items: classStudents.map((s) {
+                  return DropdownMenuItem<SeedStudentProfile>(
+                    key: Key(
+                      'onboarding_student_item_${s.className}_${s.order}_${s.studentId}',
+                    ),
+                    value: s,
+                    child: Text(
+                      '${s.order}. ${s.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                        fontFamilyFallback: kKhmerNameFontFallback,
+                      ),
+                    ),
+                  );
+                }).toList(),
+                onChanged: selectedClass == null
+                    ? null
+                    : (s) {
+                        if (s == null) return;
                         setState(() {
-                          _studentSearchCtrl.clear();
-                          _studentSearchQuery = '';
+                          _selectedSeedStudent = s;
+                          _nameCtrl.text = s.name;
+                          _classCtrl.text = s.className;
+                          _selectedGender = s.gender;
+                          _nameError = null;
+                          _classError = null;
+                          _googleSignInError = null;
                         });
-                      },
-                    )
-                  : null,
-              isDense: true,
-              border: const OutlineInputBorder(),
-            ),
-            onChanged: (val) {
-              setState(() => _studentSearchQuery = val);
-            },
-          ),
-          const SizedBox(height: 8),
-          Container(
-            key: const Key('onboarding_student_picker_list'),
-            height: 210,
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: _nameError != null
-                    ? Colors.red.shade400
-                    : const Color(0xFFCBD5E1),
-              ),
-            ),
-            child: filtered.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(12),
-                      child: Text(
-                        'No student matched your search in this class.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Color(0xFF64748B),
-                        ),
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    itemCount: filtered.length,
-                    separatorBuilder: (_, __) =>
-                        const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                    itemBuilder: (ctx, idx) {
-                      final s = filtered[idx];
-                      final isPicked = _selectedSeedStudent?.studentId ==
-                              s.studentId &&
-                          _selectedSeedStudent?.name == s.name &&
-                          _selectedSeedStudent?.className == s.className;
-                      return InkWell(
-                        key: Key(
-                          'onboarding_student_item_${s.className}_${s.order}_${s.studentId}',
-                        ),
-                        onTap: () {
-                          setState(() {
-                            _selectedSeedStudent = s;
-                            _nameCtrl.text = s.name;
-                            _classCtrl.text = s.className;
-                            _selectedGender = s.gender;
-                            _nameError = null;
-                            _classError = null;
-                            _googleSignInError = null;
-                          });
-                          final signedEmail =
-                              normalizeGoogleAccount(_linkedGoogleAccount);
-                          if (signedEmail.isNotEmpty) {
-                            final immediateErr = validateStudentGoogleAccountLink(
-                              leaderboard: _knownLeaderboard,
-                              studentName: s.name,
-                              attemptedGoogleAccount: signedEmail,
+                        final signedEmail =
+                            normalizeGoogleAccount(_linkedGoogleAccount);
+                        if (signedEmail.isNotEmpty) {
+                          final immediateErr = validateStudentGoogleAccountLink(
+                            leaderboard: _knownLeaderboard,
+                            studentName: s.name,
+                            attemptedGoogleAccount: signedEmail,
+                          );
+                          if (immediateErr != null) {
+                            unawaited(
+                              _handleLockedGoogleMismatch(immediateErr),
                             );
-                            if (immediateErr != null) {
-                              unawaited(_handleLockedGoogleMismatch(immediateErr));
-                            } else {
-                              unawaited(
-                                _validateCandidateGoogleLink(
-                                  studentName: s.name,
-                                  attemptedEmail: signedEmail,
-                                ).then((asyncErr) {
-                                  if (asyncErr != null && mounted) {
-                                    _handleLockedGoogleMismatch(asyncErr);
-                                  }
-                                }),
-                              );
-                            }
+                          } else {
+                            unawaited(
+                              _validateCandidateGoogleLink(
+                                studentName: s.name,
+                                attemptedEmail: signedEmail,
+                              ).then((asyncErr) {
+                                if (asyncErr != null && mounted) {
+                                  _handleLockedGoogleMismatch(asyncErr);
+                                }
+                              }),
+                            );
                           }
-                        },
-                        child: Container(
-                          color: isPicked ? const Color(0xFFEEF2FF) : null,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 28,
-                                height: 28,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: isPicked
-                                      ? const Color(0xFF4F46E5)
-                                      : const Color(0xFFE2E8F0),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  '${s.order}',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: isPicked
-                                        ? Colors.white
-                                        : const Color(0xFF334155),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      s.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: isPicked
-                                            ? FontWeight.w900
-                                            : FontWeight.w700,
-                                        color: const Color(0xFF0F172A),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      'ID: ${s.studentId} • ${s.gender}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: Color(0xFF64748B),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Icon(
-                                isPicked
-                                    ? Icons.check_circle_rounded
-                                    : Icons.chevron_right_rounded,
-                                size: 20,
-                                color: isPicked
-                                    ? const Color(0xFF4F46E5)
-                                    : const Color(0xFF94A3B8),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          if (_nameError != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              _nameError!,
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.red.shade700,
-                fontWeight: FontWeight.w600,
+                        }
+                      },
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          _buildDobField(),
+        ),
+        if (_selectedSeedStudent != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const Key('onboarding_selected_student_banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF86EFAC), width: 1.5),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: Color(0xFF15803D),
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '#${_selectedSeedStudent!.order} ${_selectedSeedStudent!.name} • Class ${_selectedSeedStudent!.className} • ID: ${_selectedSeedStudent!.studentId} • ${_selectedSeedStudent!.gender == 'ស' ? 'ស (Female)' : 'ប (Male)'}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF166534),
+                      fontFamilyFallback: kKhmerNameFontFallback,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
+        const SizedBox(height: 12),
+        _buildDobField(),
       ],
     );
   }
@@ -25332,8 +26130,7 @@ class _FirstTimeStudentOnboardingGateState
 
     setState(() => _isSubmitting = true);
     try {
-      final resolvedEmail =
-          _useWithoutGmail ? 'Not signed in' : _linkedGoogleAccount;
+      final resolvedEmail = _linkedGoogleAccount;
       final lockError = await _validateCandidateGoogleLink(
         studentName: resolvedName,
         attemptedEmail: resolvedEmail,
@@ -25347,7 +26144,6 @@ class _FirstTimeStudentOnboardingGateState
           await _handleLockedGoogleMismatch(lockError);
         } else if (mounted) {
           setState(() {
-            _useWithoutGmail = false;
             _googleSignInError = lockError;
           });
           await showGoogleAccountLockedDialog(context, lockError);
@@ -25469,22 +26265,33 @@ class _FirstTimeStudentOnboardingGateState
                       Row(
                         children: [
                           Container(
-                            padding: const EdgeInsets.all(8),
+                            width: 48,
+                            height: 48,
                             decoration: BoxDecoration(
-                              color: _kRegBlue,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: _kRegDarkYellow,
-                                width: 1.5,
+                                width: 1.8,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: _kRegBlue.withValues(alpha: 0.22),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.asset(
+                                'assets/logo.png',
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
                               ),
                             ),
-                            child: const Icon(
-                              Icons.school_rounded,
-                              color: Colors.white,
-                              size: 24,
-                            ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 12),
                           const Expanded(
                             child: Text(
                               'Welcome to English Grade 11!',
@@ -25666,26 +26473,9 @@ class _FirstTimeStudentOnboardingGateState
                             ),
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      _buildCharacterAvatarDropdown(
-                        currentEmoji: _avatarEmoji,
-                        hasCustomPhoto:
-                            _photoPath.isNotEmpty || _avatarBase64.isNotEmpty,
-                        labelText: 'Profile Logo / Character (Optional)',
-                        onChanged: (val) {
-                          setState(() {
-                            _avatarEmoji = val;
-                            if (_avatarEmoji.isNotEmpty) {
-                              _photoPath = '';
-                              _avatarBase64 = '';
-                              _gmailPhotoUrl = '';
-                            }
-                          });
-                        },
-                      ),
                       const SizedBox(height: 16),
                       const Text(
-                        'Google Account (Sign in via Google or Sign in Later)',
+                        'Google Account (Sign in with Gmail)',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 13,
@@ -25723,8 +26513,7 @@ class _FirstTimeStudentOnboardingGateState
                         },
                       ),
                       const SizedBox(height: 8),
-                      if (_linkedGoogleAccount != 'Not signed in' &&
-                          !_useWithoutGmail) ...[
+                      if (_linkedGoogleAccount != 'Not signed in') ...[
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(12),
@@ -25802,7 +26591,7 @@ class _FirstTimeStudentOnboardingGateState
                           child: Text(
                             _googleSignInError!.startsWith('No —')
                                 ? _googleSignInError!
-                                : 'Google Sign-In failed: $_googleSignInError\nTip: You can tap "Sign in Later" to continue offline.',
+                                : 'Google Sign-In failed: $_googleSignInError',
                             style: const TextStyle(
                               fontSize: 12,
                               color: Color(0xFF991B1B),
@@ -25877,7 +26666,6 @@ class _FirstTimeStudentOnboardingGateState
                                       if (!mounted) return;
                                       setState(() {
                                         _isSigningInGoogle = false;
-                                        _useWithoutGmail = false;
                                         _linkedGoogleAccount = res.email!;
                                         _googleSignInError = null;
                                         if (_schoolChoice ==
@@ -25904,23 +26692,6 @@ class _FirstTimeStudentOnboardingGateState
                                       });
                                     }
                                   },
-                          ),
-                          FilterChip(
-                            label: const Text(
-                              'Sign in Later (Use Without Gmail)',
-                              maxLines: 2,
-                              softWrap: true,
-                            ),
-                            selected: _useWithoutGmail,
-                            onSelected: (val) {
-                              setState(() {
-                                _useWithoutGmail = val;
-                                if (val) {
-                                  _linkedGoogleAccount = 'Not signed in';
-                                  _googleSignInError = null;
-                                }
-                              });
-                            },
                           ),
                         ],
                       ),
@@ -26407,6 +27178,184 @@ class _DobAutoSlashInputFormatter extends TextInputFormatter {
     return TextEditingValue(
       text: formatted,
       selection: TextSelection.collapsed(offset: formatted.length),
+    );
+  }
+}
+
+/// Interactive left-edge swipe-back + optional floating top-right `✕` orb
+/// placed directly on top of Unit views (no extra AppBar layer).
+class _UnitOverlayNavWrapper extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onNavigateBack;
+  final bool showFloatingCloseButton;
+  final String closeTooltip;
+
+  const _UnitOverlayNavWrapper({
+    required this.child,
+    required this.onNavigateBack,
+    this.showFloatingCloseButton = true,
+    this.closeTooltip = 'Close',
+  });
+
+  @override
+  State<_UnitOverlayNavWrapper> createState() => _UnitOverlayNavWrapperState();
+}
+
+class _UnitOverlayNavWrapperState extends State<_UnitOverlayNavWrapper> {
+  double _edgeDragDx = 0.0;
+  bool _isDraggingEdge = false;
+
+  void _handleEdgeDragStart(DragStartDetails details) {
+    setState(() {
+      _isDraggingEdge = true;
+      _edgeDragDx = 0.0;
+    });
+  }
+
+  void _handleEdgeDragUpdate(DragUpdateDetails details) {
+    if (!_isDraggingEdge) return;
+    final next = (_edgeDragDx + details.delta.dx).clamp(0.0, 180.0);
+    if (next != _edgeDragDx) {
+      setState(() => _edgeDragDx = next);
+    }
+  }
+
+  void _handleEdgeDragEnd(DragEndDetails details) {
+    if (!_isDraggingEdge) return;
+    final velocity = details.primaryVelocity ?? 0.0;
+    final shouldPop = _edgeDragDx >= 72.0 || velocity >= 360.0;
+    setState(() {
+      _isDraggingEdge = false;
+      _edgeDragDx = 0.0;
+    });
+    if (shouldPop) {
+      widget.onNavigateBack();
+    }
+  }
+
+  void _handleEdgeDragCancel() {
+    if (!_isDraggingEdge) return;
+    setState(() {
+      _isDraggingEdge = false;
+      _edgeDragDx = 0.0;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = (_edgeDragDx / 110.0).clamp(0.0, 1.0);
+    return Stack(
+      children: [
+        AnimatedContainer(
+          duration: _isDraggingEdge
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          transform: Matrix4.translationValues(_edgeDragDx, 0, 0),
+          child: widget.child,
+        ),
+        // Translucent left-edge swipe-back zone (wins right-swipes on iOS/Android/Web
+        // without blocking taps or vertical scrolling).
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 32,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragStart: _handleEdgeDragStart,
+            onHorizontalDragUpdate: _handleEdgeDragUpdate,
+            onHorizontalDragEnd: _handleEdgeDragEnd,
+            onHorizontalDragCancel: _handleEdgeDragCancel,
+            child: const SizedBox.expand(),
+          ),
+        ),
+        if (_isDraggingEdge && progress > 0.04)
+          Positioned(
+            left: 10 + (_edgeDragDx * 0.25),
+            top: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: Center(
+                child: Opacity(
+                  opacity: (progress * 1.2).clamp(0.0, 1.0),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A).withValues(alpha: 0.75),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.65),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.22),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.chevron_left_rounded,
+                      color: Colors.white,
+                      size: 26,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        // Floating top-right cross (✕) orb directly on top of the unit view layer.
+        if (widget.showFloatingCloseButton)
+          Positioned(
+            top: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              left: false,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 10, right: 12),
+                child: Material(
+                  color: Colors.transparent,
+                  child: Tooltip(
+                    message: widget.closeTooltip,
+                    child: InkWell(
+                      key: const Key('unit_floating_close_btn'),
+                      onTap: widget.onNavigateBack,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A).withValues(alpha: 0.62),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.72),
+                            width: 1.4,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.24),
+                              blurRadius: 10,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          color: Colors.white,
+                          size: 21,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

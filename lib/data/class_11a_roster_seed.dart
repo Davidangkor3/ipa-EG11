@@ -1,6 +1,6 @@
 /// Official Bakan High School (វិទ្យាល័យបាកាន) Grade 11 (ថ្នាក់ទី ១១)
 /// Student Rosters for Classes 11A–11G, Academic Year 2026-2027 (ឆ្នាំសិក្សា ២០២៦-២០២៧)
-/// Total: 377 students (11A: 60, 11B: 55, 11C: 53, 11D: 52, 11E: 53, 11F: 52, 11G: 52)
+/// Total: 381 students (11A: 60, 11B: 56, 11C: 53, 11D: 52, 11E: 53, 11F: 54, 11G: 53)
 library;
 
 const List<String> kDefaultSevenClasses = [
@@ -847,6 +847,14 @@ const List<SeedStudentProfile> kClass11BStudents = [
     studentId: '112139',
     name: 'អេង តុងលី',
     gender: 'ប',
+    className: '11B',
+    school: 'វិទ្យាល័យបាកាន',
+  ),
+  SeedStudentProfile(
+    order: 56,
+    studentId: '112377',
+    name: 'ព្រាម ស្រីពីន',
+    gender: 'ស',
     className: '11B',
     school: 'វិទ្យាល័យបាកាន',
   ),
@@ -2542,6 +2550,22 @@ const List<SeedStudentProfile> kClass11FStudents = [
     className: '11F',
     school: 'វិទ្យាល័យបាកាន',
   ),
+  SeedStudentProfile(
+    order: 53,
+    studentId: '112378',
+    name: 'ផល្លី ឌីឆាយ៉ា',
+    gender: 'ប',
+    className: '11F',
+    school: 'វិទ្យាល័យបាកាន',
+  ),
+  SeedStudentProfile(
+    order: 54,
+    studentId: '112379',
+    name: 'ខន ចរិយា',
+    gender: 'ស',
+    className: '11F',
+    school: 'វិទ្យាល័យបាកាន',
+  ),
 ];
 
 const List<SeedStudentProfile> kClass11GStudents = [
@@ -2957,6 +2981,14 @@ const List<SeedStudentProfile> kClass11GStudents = [
     order: 52,
     studentId: '112376',
     name: 'អៀង ឡិចសា',
+    gender: 'ស',
+    className: '11G',
+    school: 'វិទ្យាល័យបាកាន',
+  ),
+  SeedStudentProfile(
+    order: 53,
+    studentId: '112380',
+    name: 'ខិន ចរិយា',
     gender: 'ស',
     className: '11G',
     school: 'វិទ្យាល័យបាកាន',

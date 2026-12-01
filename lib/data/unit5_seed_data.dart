@@ -1694,9 +1694,9 @@ final UnitSeedBundle kUnit5SeedBundle = UnitSeedBundle(
         ),
         VocabWord(
           id: 'p_5_2_5',
-          word: 'remember',
-          phoneticHint: '3 syllables: re-MEM-ber',
-          imagePaths: ['assets/starter_images/unit5a_cover.jpg'],
+          word: 'customs',
+          phoneticHint: '',
+          imagePaths: ['assets/starter_images/u5_world_customs.jpg'],
         ),
       ],
     ),

@@ -150,6 +150,7 @@ const List<UnitGameDefinition> kUnit1BGames = [
 ];
 
 const int _kUnit1MaxWrongAttempts = 3;
+const Duration _kUnit1CorrectAutoAdvanceDelay = Duration(milliseconds: 1400);
 
 String _unit1RetryBannerText(int wrongAttempts) =>
     '✗ Incorrect (Attempt $wrongAttempts/$_kUnit1MaxWrongAttempts) — Try again! (0 pts on retry)';
@@ -212,6 +213,7 @@ class _Unit1AColumnSorterGameScreenState
   bool _itemLocked = false;
   String? _feedback;
   bool _isCorrectFeedback = false;
+  Timer? _autoAdvanceTimer;
   final Map<String, List<String>> _placedInColumns = {
     'subjects': [],
     'leisure activities': [],
@@ -225,7 +227,19 @@ class _Unit1AColumnSorterGameScreenState
     _resetGame();
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
+
   void _resetGame() {
+    _cancelAutoAdvanceTimer();
     _queue = List<_SortWordItem>.from(_allItems)..shuffle();
     _currentIndex = 0;
     _score = 0;
@@ -239,6 +253,7 @@ class _Unit1AColumnSorterGameScreenState
   }
 
   void _advanceItem() {
+    _cancelAutoAdvanceTimer();
     if (_currentIndex + 1 < _queue.length) {
       setState(() {
         _currentIndex++;
@@ -265,6 +280,7 @@ class _Unit1AColumnSorterGameScreenState
 
   void _selectColumn(String col) {
     if (_itemLocked) return;
+    _cancelAutoAdvanceTimer();
     final item = _queue[_currentIndex];
     final correct = item.validColumns.contains(col);
     playAppSoundEffect(correct ? 'correct' : 'wrong');
@@ -272,6 +288,7 @@ class _Unit1AColumnSorterGameScreenState
 
     if (correct) {
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIndex = _currentIndex;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -282,6 +299,15 @@ class _Unit1AColumnSorterGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! "${item.word}" → $col'
             : '✓ Correct! (0 pts — 1st attempt only) "${item.word}" → $col';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            !_itemLocked ||
+            !_isCorrectFeedback ||
+            _currentIndex != expectedIndex) {
+          return;
+        }
+        _advanceItem();
       });
       return;
     }
@@ -400,7 +426,9 @@ class _Unit1AColumnSorterGameScreenState
                             decoration: BoxDecoration(
                               color: _isCorrectFeedback
                                   ? Colors.green.shade100
-                                  : Colors.orange.shade100,
+                                  : (_itemLocked
+                                      ? Colors.red.shade50
+                                      : Colors.orange.shade100),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
@@ -410,11 +438,13 @@ class _Unit1AColumnSorterGameScreenState
                                 fontWeight: FontWeight.bold,
                                 color: _isCorrectFeedback
                                     ? Colors.green.shade900
-                                    : Colors.orange.shade900,
+                                    : (_itemLocked
+                                        ? Colors.redAccent
+                                        : Colors.orange.shade900),
                               ),
                             ),
                           ),
-                          if (_itemLocked) ...[
+                          if (_itemLocked && !_isCorrectFeedback) ...[
                             const SizedBox(height: 10),
                             FilledButton.icon(
                               icon: Icon(
@@ -674,8 +704,21 @@ class _Unit1AProfileDetectiveGameScreenState
   bool _isCorrectFeedback = false;
   String? _selected;
   String? _feedback;
+  Timer? _autoAdvanceTimer;
+
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
 
   void _advanceQuestion() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _questions.length) {
       setState(() {
         _idx++;
@@ -694,15 +737,18 @@ class _Unit1AProfileDetectiveGameScreenState
         score: _score,
         total: _questions.length,
         subtitle: 'Unit 1A Profiles: Tim, Channy, Kosal & Lynn',
-        onPlayAgain: () => setState(() {
-          _idx = 0;
-          _score = 0;
-          _wrongAttempts = 0;
-          _itemLocked = false;
-          _isCorrectFeedback = false;
-          _selected = null;
-          _feedback = null;
-        }),
+        onPlayAgain: () {
+          _cancelAutoAdvanceTimer();
+          setState(() {
+            _idx = 0;
+            _score = 0;
+            _wrongAttempts = 0;
+            _itemLocked = false;
+            _isCorrectFeedback = false;
+            _selected = null;
+            _feedback = null;
+          });
+        },
         onDone: () => Navigator.pop(context),
       );
     }
@@ -710,6 +756,7 @@ class _Unit1AProfileDetectiveGameScreenState
 
   void _choose(String name) {
     if (_itemLocked) return;
+    _cancelAutoAdvanceTimer();
     final right = _questions[_idx]['answer'] as String;
     final detail = _questions[_idx]['detail'] as String;
     final isCorrect = name == right;
@@ -717,6 +764,7 @@ class _Unit1AProfileDetectiveGameScreenState
 
     if (isCorrect) {
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -727,6 +775,15 @@ class _Unit1AProfileDetectiveGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! $right — $detail'
             : '✓ Correct! (0 pts — 1st attempt only) $right — $detail';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            !_itemLocked ||
+            !_isCorrectFeedback ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advanceQuestion();
       });
       return;
     }
@@ -905,7 +962,7 @@ class _Unit1AProfileDetectiveGameScreenState
                           textAlign: TextAlign.center,
                         ),
                       ),
-                      if (_itemLocked) ...[
+                      if (_itemLocked && !_isCorrectFeedback) ...[
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           icon: Icon(
@@ -985,6 +1042,7 @@ class _Unit1AQuestionRearrangeGameScreenState
   bool _checked = false;
   bool _isCorrect = false;
   String? _feedback;
+  Timer? _autoAdvanceTimer;
 
   @override
   void initState() {
@@ -992,7 +1050,19 @@ class _Unit1AQuestionRearrangeGameScreenState
     _loadQuestion();
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
+
   void _loadQuestion({bool resetAttempts = true}) {
+    _cancelAutoAdvanceTimer();
     _availableTokens = List<String>.from(_questions[_idx])..shuffle();
     _selectedTokens.clear();
     _checked = false;
@@ -1009,6 +1079,7 @@ class _Unit1AQuestionRearrangeGameScreenState
   }
 
   void _advanceQuestion() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _questions.length) {
       setState(() {
         _idx++;
@@ -1023,11 +1094,14 @@ class _Unit1AQuestionRearrangeGameScreenState
         score: _score,
         total: _questions.length,
         subtitle: 'Unit 1A Grammar Extension: Question Builder',
-        onPlayAgain: () => setState(() {
-          _idx = 0;
-          _score = 0;
-          _loadQuestion();
-        }),
+        onPlayAgain: () {
+          _cancelAutoAdvanceTimer();
+          setState(() {
+            _idx = 0;
+            _score = 0;
+            _loadQuestion();
+          });
+        },
         onDone: () => Navigator.pop(context),
       );
     }
@@ -1035,6 +1109,7 @@ class _Unit1AQuestionRearrangeGameScreenState
 
   void _checkAnswer() {
     if (_checked) return;
+    _cancelAutoAdvanceTimer();
     final target = _formatSentence(_questions[_idx]);
     final built = _formatSentence(_selectedTokens);
     final correct = built.toLowerCase() == target.toLowerCase();
@@ -1043,6 +1118,7 @@ class _Unit1AQuestionRearrangeGameScreenState
     if (correct) {
       speakWordAloud(target);
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -1052,6 +1128,12 @@ class _Unit1AQuestionRearrangeGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! "$target"'
             : '✓ Correct! (0 pts — 1st attempt only) "$target"';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted || !_checked || !_isCorrect || _idx != expectedIdx) {
+          return;
+        }
+        _advanceQuestion();
       });
       return;
     }
@@ -1186,7 +1268,9 @@ class _Unit1AQuestionRearrangeGameScreenState
                         decoration: BoxDecoration(
                           color: _isCorrect
                               ? Colors.green.shade100
-                              : Colors.orange.shade100,
+                              : (_checked
+                                  ? Colors.red.shade50
+                                  : Colors.orange.shade100),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
@@ -1197,11 +1281,13 @@ class _Unit1AQuestionRearrangeGameScreenState
                             fontSize: 16,
                             color: _isCorrect
                                 ? Colors.green.shade900
-                                : Colors.orange.shade900,
+                                : (_checked
+                                    ? Colors.redAccent
+                                    : Colors.orange.shade900),
                           ),
                         ),
                       ),
-                      if (_checked) ...[
+                      if (_checked && !_isCorrect) ...[
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           icon: Icon(
@@ -1325,14 +1411,22 @@ class _Unit1AScrambledAnagramGameScreenState
   bool _checked = false;
   bool _correct = false;
   String? _feedback;
+  Timer? _autoAdvanceTimer;
+
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
 
   @override
   void dispose() {
+    _cancelAutoAdvanceTimer();
     _ctrl.dispose();
     super.dispose();
   }
 
   void _advanceItem() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _anagrams.length) {
       setState(() {
         _idx++;
@@ -1352,15 +1446,18 @@ class _Unit1AScrambledAnagramGameScreenState
         total: _anagrams.length,
         subtitle:
             'Unscrambled all Unit 1A vocabulary words!',
-        onPlayAgain: () => setState(() {
-          _idx = 0;
-          _score = 0;
-          _wrongAttempts = 0;
-          _checked = false;
-          _correct = false;
-          _feedback = null;
-          _ctrl.clear();
-        }),
+        onPlayAgain: () {
+          _cancelAutoAdvanceTimer();
+          setState(() {
+            _idx = 0;
+            _score = 0;
+            _wrongAttempts = 0;
+            _checked = false;
+            _correct = false;
+            _feedback = null;
+            _ctrl.clear();
+          });
+        },
         onDone: () => Navigator.pop(context),
       );
     }
@@ -1368,6 +1465,7 @@ class _Unit1AScrambledAnagramGameScreenState
 
   void _submit() {
     if (_checked) return;
+    _cancelAutoAdvanceTimer();
     final typed = _ctrl.text.trim().toLowerCase();
     if (typed.isEmpty) return;
     final right = _anagrams[_idx]['answer']!;
@@ -1377,6 +1475,7 @@ class _Unit1AScrambledAnagramGameScreenState
     if (isOk) {
       speakWordAloud(right);
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -1386,6 +1485,10 @@ class _Unit1AScrambledAnagramGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! "$right"'
             : '✓ Correct! (0 pts — 1st attempt only) "$right"';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted || !_checked || !_correct || _idx != expectedIdx) return;
+        _advanceItem();
       });
       return;
     }
@@ -1533,7 +1636,7 @@ class _Unit1AScrambledAnagramGameScreenState
                           ),
                         ),
                       ),
-                      if (_checked) ...[
+                      if (_checked && !_correct) ...[
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           icon: Icon(
@@ -2069,8 +2172,21 @@ class _Unit1BMothersDayQuizGameScreenState
   bool _isCorrectFeedback = false;
   String? _chosen;
   String? _feedback;
+  Timer? _autoAdvanceTimer;
+
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
 
   void _advanceQuestion() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _questions.length) {
       setState(() {
         _idx++;
@@ -2089,15 +2205,18 @@ class _Unit1BMothersDayQuizGameScreenState
         score: _score,
         total: _questions.length,
         subtitle: 'Unit 1B Activity 2B: Rajesh (India), Anna (UK) & Lina (Mexico)',
-        onPlayAgain: () => setState(() {
-          _idx = 0;
-          _score = 0;
-          _wrongAttempts = 0;
-          _itemLocked = false;
-          _isCorrectFeedback = false;
-          _chosen = null;
-          _feedback = null;
-        }),
+        onPlayAgain: () {
+          _cancelAutoAdvanceTimer();
+          setState(() {
+            _idx = 0;
+            _score = 0;
+            _wrongAttempts = 0;
+            _itemLocked = false;
+            _isCorrectFeedback = false;
+            _chosen = null;
+            _feedback = null;
+          });
+        },
         onDone: () => Navigator.pop(context),
       );
     }
@@ -2105,6 +2224,7 @@ class _Unit1BMothersDayQuizGameScreenState
 
   void _pick(String choice) {
     if (_itemLocked) return;
+    _cancelAutoAdvanceTimer();
     final validList = _questions[_idx]['valid'] as List<String>;
     final note = _questions[_idx]['note'] as String;
     final ok = validList.contains(choice);
@@ -2112,6 +2232,7 @@ class _Unit1BMothersDayQuizGameScreenState
 
     if (ok) {
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -2122,6 +2243,15 @@ class _Unit1BMothersDayQuizGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! $note'
             : '✓ Correct! (0 pts — 1st attempt only) $note';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            !_itemLocked ||
+            !_isCorrectFeedback ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advanceQuestion();
       });
       return;
     }
@@ -2262,7 +2392,7 @@ class _Unit1BMothersDayQuizGameScreenState
                           textAlign: TextAlign.center,
                         ),
                       ),
-                      if (_itemLocked) ...[
+                      if (_itemLocked && !_isCorrectFeedback) ...[
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           icon: Icon(
@@ -2370,8 +2500,21 @@ class _Unit1BPresentSimpleVerbGameScreenState
   bool _isCorrectFeedback = false;
   String? _selected;
   String? _feedback;
+  Timer? _autoAdvanceTimer;
+
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
 
   void _advanceQuestion() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _items.length) {
       setState(() {
         _idx++;
@@ -2390,15 +2533,18 @@ class _Unit1BPresentSimpleVerbGameScreenState
         score: _score,
         total: _items.length,
         subtitle: 'Unit 1B Grammar Extension: Present Simple',
-        onPlayAgain: () => setState(() {
-          _idx = 0;
-          _score = 0;
-          _wrongAttempts = 0;
-          _itemLocked = false;
-          _isCorrectFeedback = false;
-          _selected = null;
-          _feedback = null;
-        }),
+        onPlayAgain: () {
+          _cancelAutoAdvanceTimer();
+          setState(() {
+            _idx = 0;
+            _score = 0;
+            _wrongAttempts = 0;
+            _itemLocked = false;
+            _isCorrectFeedback = false;
+            _selected = null;
+            _feedback = null;
+          });
+        },
         onDone: () => Navigator.pop(context),
       );
     }
@@ -2406,6 +2552,7 @@ class _Unit1BPresentSimpleVerbGameScreenState
 
   void _select(String opt) {
     if (_itemLocked) return;
+    _cancelAutoAdvanceTimer();
     final right = _items[_idx]['answer'] as String;
     final ok = opt == right;
     playAppSoundEffect(ok ? 'correct' : 'wrong');
@@ -2413,6 +2560,7 @@ class _Unit1BPresentSimpleVerbGameScreenState
 
     if (ok) {
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -2423,6 +2571,15 @@ class _Unit1BPresentSimpleVerbGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! "$right"'
             : '✓ Correct! (0 pts — 1st attempt only) "$right"';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            !_itemLocked ||
+            !_isCorrectFeedback ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advanceQuestion();
       });
       return;
     }
@@ -2571,7 +2728,7 @@ class _Unit1BPresentSimpleVerbGameScreenState
                           ),
                         ),
                       ),
-                      if (_itemLocked) ...[
+                      if (_itemLocked && !_isCorrectFeedback) ...[
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           icon: Icon(
@@ -2644,6 +2801,7 @@ class _Unit1BSoundEndingSorterGameScreenState
   bool _itemLocked = false;
   String? _feedback;
   bool _isCorrectFeedback = false;
+  Timer? _autoAdvanceTimer;
   final Map<String, List<String>> _columns = {
     '/s/': [],
     '/z/': [],
@@ -2656,7 +2814,19 @@ class _Unit1BSoundEndingSorterGameScreenState
     _reset();
   }
 
+  void _cancelAutoAdvanceTimer() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelAutoAdvanceTimer();
+    super.dispose();
+  }
+
   void _reset() {
+    _cancelAutoAdvanceTimer();
     _queue = List<Map<String, String>>.from(_words)..shuffle();
     _idx = 0;
     _score = 0;
@@ -2668,11 +2838,13 @@ class _Unit1BSoundEndingSorterGameScreenState
       _columns[k]!.clear();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       speakWordAloud(_queue.first['word']!);
     });
   }
 
   void _advanceItem() {
+    _cancelAutoAdvanceTimer();
     if (_idx + 1 < _queue.length) {
       setState(() {
         _idx++;
@@ -2699,12 +2871,14 @@ class _Unit1BSoundEndingSorterGameScreenState
 
   void _chooseCol(String col) {
     if (_itemLocked) return;
+    _cancelAutoAdvanceTimer();
     final item = _queue[_idx];
     final right = item['col']!;
     final ok = col == right;
     playAppSoundEffect(ok ? 'correct' : 'wrong');
     if (ok) {
       final firstAttempt = _wrongAttempts == 0;
+      final expectedIdx = _idx;
       setState(() {
         if (firstAttempt) {
           _score++;
@@ -2715,6 +2889,15 @@ class _Unit1BSoundEndingSorterGameScreenState
         _feedback = firstAttempt
             ? '✓ Correct! "${item['word']}" ends with $right'
             : '✓ Correct! (0 pts — 1st attempt only) "${item['word']}" ends with $right';
+      });
+      _autoAdvanceTimer = Timer(_kUnit1CorrectAutoAdvanceDelay, () {
+        if (!mounted ||
+            !_itemLocked ||
+            !_isCorrectFeedback ||
+            _idx != expectedIdx) {
+          return;
+        }
+        _advanceItem();
       });
       return;
     }
@@ -2833,7 +3016,7 @@ class _Unit1BSoundEndingSorterGameScreenState
                           ),
                         ),
                       ),
-                      if (_itemLocked) ...[
+                      if (_itemLocked && !_isCorrectFeedback) ...[
                         const SizedBox(height: 10),
                         FilledButton.icon(
                           icon: Icon(
@@ -3004,6 +3187,8 @@ class ReadAlongPassageGameScreenState
   bool _isListening = false;
   bool _keepListening = false;
   bool _restartingListen = false;
+  bool _hasAutoFinished = false;
+  Timer? _autoFinishTimer;
   bool _isPlayingTts = false;
   bool _isPausedTts = false;
   int _ttsSentenceCursor = 0;
@@ -3032,10 +3217,13 @@ class ReadAlongPassageGameScreenState
 
   String get _currentPassageText => _currentPassage.passageText.trim();
 
+  bool _manualOfflineSelected = false;
+
   @override
   void initState() {
     super.initState();
-    _activeVoiceMode = widget.voiceMode;
+    _activeVoiceMode = normalizeVoiceMode(widget.voiceMode);
+    _manualOfflineSelected = _activeVoiceMode == VoiceRecognitionMode.offline;
     _preparePassageTokens();
   }
 
@@ -3050,6 +3238,8 @@ class ReadAlongPassageGameScreenState
   void dispose() {
     _keepListening = false;
     _restartingListen = false;
+    _autoFinishTimer?.cancel();
+    _autoFinishTimer = null;
     _ttsRunId++;
     _ttsWordHighlightTimer?.cancel();
     _ttsWordHighlightTimer = null;
@@ -3063,6 +3253,9 @@ class ReadAlongPassageGameScreenState
   }
 
   void _preparePassageTokens() {
+    _autoFinishTimer?.cancel();
+    _autoFinishTimer = null;
+    _hasAutoFinished = false;
     _ttsWordHighlightTimer?.cancel();
     _ttsWordHighlightTimer = null;
     _ttsActiveWordIndex = null;
@@ -4215,20 +4408,6 @@ class ReadAlongPassageGameScreenState
     // Progress is already committed in _matchedFlags and _activeCursor.
   }
 
-  static const Set<String> _shortFunctionWords = {
-    'a',
-    'an',
-    'the',
-    'to',
-    'in',
-    'on',
-    'of',
-    'is',
-    'im',
-    'my',
-    'i',
-  };
-
   /// Known Cambodian and foreign proper names, places, nationalities, and
   /// cultural terms that are treated as pronunciation exceptions so students
   /// are never penalized on accuracy when STT mishears non-English names.
@@ -4495,44 +4674,19 @@ class ReadAlongPassageGameScreenState
     int prevCursor,
     int matchedIdx, {
     int spanCount = 1,
-    bool bridgeSingleSkippedWord = false,
   }) {
     for (int offset = 0; offset < spanCount; offset++) {
       if (matchedIdx + offset < flags.length) {
         flags[matchedIdx + offset] = true;
       }
     }
-    // Auto-mark any pure-punctuation token (_cleanTargetWords[k].isEmpty, such as —)
-    // up to matchedIdx so it never blocks 100% accuracy.
-    for (int k = 0; k <= matchedIdx && k < _cleanTargetWords.length; k++) {
-      if (_cleanTargetWords[k].isEmpty) {
+    // Auto-mark pure-punctuation tokens (_cleanTargetWords[k].isEmpty, such as —)
+    // and Khmer/foreign proper-name exceptions ONLY when the student genuinely
+    // matched a real word right after them. Never auto-mark skipped English words!
+    for (int k = prevCursor; k < matchedIdx && k < _cleanTargetWords.length; k++) {
+      final w = _cleanTargetWords[k];
+      if (!flags[k] && (w.isEmpty || _isExceptionProperName(k))) {
         flags[k] = true;
-      }
-    }
-    // Automatically bridge skipped short 1-2 letter function words/articles,
-    // single/double skipped proper nouns, or up to 3 consecutive exception proper
-    // names between prevCursor and matchedIdx so reading never stalls.
-    final startCheck = max(prevCursor, matchedIdx - 3);
-    final hasPrevMatch = matchedIdx <= 3 ||
-        (matchedIdx - 4 >= 0 && flags[matchedIdx - 4]) ||
-        (matchedIdx - 3 >= 0 && flags[matchedIdx - 3]) ||
-        (matchedIdx - 2 >= 0 && flags[matchedIdx - 2]) ||
-        (matchedIdx - 1 >= 0 && flags[matchedIdx - 1]);
-    if (hasPrevMatch) {
-      for (int k = startCheck; k < matchedIdx; k++) {
-        final w = _cleanTargetWords[k];
-        final isRecentGap = k >= matchedIdx - 2;
-        final isShortGap = (matchedIdx - prevCursor) <= 2;
-        if (!flags[k] &&
-            (w.isEmpty ||
-                _isExceptionProperName(k) ||
-                (isRecentGap &&
-                    (w.length <= 2 ||
-                        _shortFunctionWords.contains(w) ||
-                        bridgeSingleSkippedWord ||
-                        isShortGap)))) {
-          flags[k] = true;
-        }
       }
     }
 
@@ -4626,7 +4780,6 @@ class ReadAlongPassageGameScreenState
       cursor++;
     }
 
-    int unmatchedFrontierTokens = 0;
     String? lastMatchedWordClean;
     int lastMatchedTargetIdx = -1;
 
@@ -4635,14 +4788,14 @@ class ReadAlongPassageGameScreenState
       final spoken = spokenTokens[tIdx];
       final nextSpoken =
           (tIdx + 1 < spokenTokens.length) ? spokenTokens[tIdx + 1] : null;
-      final nearLimit = min(cursor + 5, len);
-      final farLimit = min(cursor + 8, len);
+      final nearLimit = min(cursor + 3, len);
+      final farLimit = min(cursor + 6, len);
 
       int matchedIdx = -1;
       int spanCount = 1;
       bool consumedTwoSpoken = false;
 
-      // 1. Sequential near window: cursor .. min(cursor + 5, len)
+      // 1. Strict sequential near window: cursor .. min(cursor + 3, len)
       for (int idx = cursor; idx < nearLimit; idx++) {
         final targetClean = _cleanTargetWords[idx];
         if (targetClean.isEmpty) {
@@ -4671,21 +4824,23 @@ class ReadAlongPassageGameScreenState
             (_wordsMatch(nextSpoken, _cleanTargetWords[idx + 1]) ||
                 _oneSpokenMatchesTwoTargets(nextSpoken, idx + 1));
 
-        // Prevent a lone 1-letter partial flicker ("i" or "a") from skipping a 3+ letter word at cursor
-        if (idx == cursor + 1 &&
-            spoken.length == 1 &&
-            !hasNextConfirmation &&
-            unmatchedFrontierTokens == 0 &&
-            _cleanTargetWords[cursor].length > 2) {
-          continue;
-        }
-
-        // At idx >= cursor + 2, short 1-2 char function words ("i", "a", "to", "in")
-        // require nextSpoken confirmation so they never jump ahead prematurely.
-        if (idx >= cursor + 2 &&
-            (spoken.length <= 2 || _shortFunctionWords.contains(spoken)) &&
-            !hasNextConfirmation) {
-          continue;
+        // When skipping ahead past an unread English word (idx > cursor),
+        // require either all skipped words to be punctuation/Khmer proper names
+        // OR 2 consecutive matching words (hasNextConfirmation) so random chatter
+        // with common words ("I", "the", "is", "to") NEVER advances the passage!
+        if (idx > cursor) {
+          bool allSkippedAreExempt = true;
+          for (int k = cursor; k < idx; k++) {
+            if (_cleanTargetWords[k].isNotEmpty &&
+                !nextFlags[k] &&
+                !_isExceptionProperName(k)) {
+              allSkippedAreExempt = false;
+              break;
+            }
+          }
+          if (!allSkippedAreExempt && !hasNextConfirmation) {
+            continue;
+          }
         }
 
         // Check 2 spoken tokens -> 1 contracted or split target word (e.g., "i" + "am" -> "im")
@@ -4720,8 +4875,10 @@ class ReadAlongPassageGameScreenState
         }
       }
 
-      // 2. Extended sequential window: cursor + 5 .. min(cursor + 8, len)
-      // ONLY allowed with 2-word consecutive confirmation (nextSpoken matches idx + 1)
+      // 2. Re-sync window (cursor + 3 .. min(cursor + 6, len)):
+      // Strictly requires 2 consecutive matching passage words so a student who
+      // genuinely skipped a tricky phrase can recover, while missed words stay
+      // unmatched (honest accuracy) and unrelated speech gets 0 matches.
       if (matchedIdx == -1 && nextSpoken != null) {
         for (int idx = nearLimit; idx < farLimit; idx++) {
           final targetClean = _cleanTargetWords[idx];
@@ -4751,10 +4908,7 @@ class ReadAlongPassageGameScreenState
           cursor,
           matchedIdx,
           spanCount: spanCount,
-          bridgeSingleSkippedWord:
-              unmatchedFrontierTokens >= 1 || matchedIdx == cursor + 1,
         );
-        unmatchedFrontierTokens = 0;
         if (consumedTwoSpoken) {
           tIdx++;
         }
@@ -4770,55 +4924,14 @@ class ReadAlongPassageGameScreenState
           }
           cursor++;
         }
-      } else {
-        final isProperException = _isExceptionProperName(cursor);
-        final isLoneSingleLetterPartial = !isFinal &&
-            spokenTokens.length == 1 &&
-            spoken.length == 1 &&
-            _cleanTargetWords[cursor].length > 1;
-        final nextMatchesCurrent = nextSpoken != null &&
-            cursor < len &&
-            (_wordsMatch(nextSpoken, _cleanTargetWords[cursor]) ||
-                _oneSpokenMatchesTwoTargets(nextSpoken, cursor));
-        final nextMatchesSoon = nextMatchesCurrent ||
-            (nextSpoken != null &&
-                cursor + 1 < len &&
-                (_wordsMatch(nextSpoken, _cleanTargetWords[cursor + 1]) ||
-                    _oneSpokenMatchesTwoTargets(nextSpoken, cursor + 1)));
-        final canAdvanceProperException = isProperException &&
-            !isLoneSingleLetterPartial &&
-            !nextMatchesCurrent;
-        if (canAdvanceProperException ||
-            (!isLoneSingleLetterPartial &&
-                !nextMatchesSoon &&
-                (cursor - _utteranceStartCursor) <= tIdx)) {
-          // Acoustic speech-cadence progression when offline SAPI misrecognizes
-          // an accented word or a Khmer/foreign proper-name exception.
-          nextFlags[cursor] = true;
-          cursor++;
-          while (cursor < len &&
-              (_cleanTargetWords[cursor].isEmpty || nextFlags[cursor])) {
-            if (_cleanTargetWords[cursor].isEmpty) {
-              nextFlags[cursor] = true;
-            }
-            cursor++;
-          }
-          unmatchedFrontierTokens = 0;
-        } else {
-          unmatchedFrontierTokens++;
-        }
       }
+      // Unmatched / unrelated spoken words are strictly IGNORED — they never
+      // auto-mark target words as correct or inflate the student's score.
     }
 
     // Merge monotonically with _matchedFlags so already-matched words never un-highlight
     for (int i = 0; i < len; i++) {
       if (_matchedFlags[i]) {
-        nextFlags[i] = true;
-      }
-    }
-    // Bridge any single isolated word gap behind cursor when flanked by matched words
-    for (int i = 1; i + 1 < cursor && i + 1 < len; i++) {
-      if (!nextFlags[i] && nextFlags[i - 1] && nextFlags[i + 1]) {
         nextFlags[i] = true;
       }
     }
@@ -4833,10 +4946,21 @@ class ReadAlongPassageGameScreenState
         _utteranceStartCursor = _activeCursor;
         _utteranceStartFlags = List<bool>.from(_matchedFlags);
       }
-      if (_matchedCount >= _displayWords.length && _displayWords.isNotEmpty) {
+      final reachedEndWord = _displayWords.isNotEmpty &&
+          (_matchedFlags.last || _matchedCount >= _displayWords.length);
+      if (reachedEndWord) {
         _keepListening = false;
         _isListening = false;
         _speech.stop();
+        if (!_hasAutoFinished) {
+          _hasAutoFinished = true;
+          _autoFinishTimer?.cancel();
+          _autoFinishTimer = Timer(const Duration(milliseconds: 650), () {
+            if (mounted) {
+              _finishReadAlongTask();
+            }
+          });
+        }
       }
     });
   }
@@ -4921,7 +5045,13 @@ class ReadAlongPassageGameScreenState
 
     if (!mounted || !_keepListening) return;
 
+    final effectiveMode = _manualOfflineSelected
+        ? VoiceRecognitionMode.offline
+        : await resolveEffectiveVoiceMode(VoiceRecognitionMode.online);
+    if (!mounted || !_keepListening) return;
+
     setState(() {
+      _activeVoiceMode = effectiveMode;
       _isListening = true;
     });
 
@@ -5070,6 +5200,9 @@ class ReadAlongPassageGameScreenState
   }
 
   void _finishReadAlongTask() {
+    _autoFinishTimer?.cancel();
+    _autoFinishTimer = null;
+    _hasAutoFinished = true;
     _keepListening = false;
     _restartingListen = false;
     _speech.stop();
@@ -5164,20 +5297,20 @@ class ReadAlongPassageGameScreenState
         ),
         actions: [
           PopupMenuButton<VoiceRecognitionMode>(
-            initialValue: _activeVoiceMode,
-            onSelected: (m) => setState(() => _activeVoiceMode = m),
+            initialValue: normalizeVoiceMode(_activeVoiceMode),
+            onSelected: (m) => setState(() {
+              _activeVoiceMode = normalizeVoiceMode(m);
+              _manualOfflineSelected =
+                  _activeVoiceMode == VoiceRecognitionMode.offline;
+            }),
             itemBuilder: (_) => const [
               PopupMenuItem(
-                value: VoiceRecognitionMode.combined,
-                child: Text('Mode: Online & Offline Combined'),
-              ),
-              PopupMenuItem(
                 value: VoiceRecognitionMode.online,
-                child: Text('Mode: Online Recognition'),
+                child: Text('Online'),
               ),
               PopupMenuItem(
                 value: VoiceRecognitionMode.offline,
-                child: Text('Mode: Offline Recognition'),
+                child: Text('Offline'),
               ),
             ],
             child: Padding(
@@ -5186,7 +5319,9 @@ class ReadAlongPassageGameScreenState
                 visualDensity: VisualDensity.compact,
                 avatar: const Icon(Icons.settings_voice, size: 16),
                 label: Text(
-                  _activeVoiceMode.name.toUpperCase(),
+                  _activeVoiceMode == VoiceRecognitionMode.offline
+                      ? 'Offline'
+                      : 'Online',
                   style: TextStyle(
                     fontSize: isNarrow ? 11 : 12,
                     fontWeight: FontWeight.w700,

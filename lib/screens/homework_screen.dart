@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import '../utils/io_compat.dart';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,7 @@ import '../book_content_seed.dart';
 import '../data/class_11a_roster_seed.dart';
 import '../models/vocab_models.dart';
 import '../utils/app_logic_helpers.dart';
+import '../widgets/liquid_glass_ui.dart';
 
 /// Extracts the Google Document ID from a sharing URL or raw ID string.
 String? extractGoogleDocId(String urlOrId) {
@@ -246,6 +248,8 @@ class HomeworkScreen extends StatefulWidget {
   final List<CustomLessonTask> customTasks;
   final List<HomeworkAssignment> homeworks;
   final List<StudentSubmissionRecord> submissions;
+  final ValueListenable<List<HomeworkAssignment>>? homeworksListenable;
+  final ValueListenable<List<StudentSubmissionRecord>>? submissionsListenable;
   final List<LeaderboardEntry> leaderboard;
   final List<String> classRoster;
   final bool isTeacherMode;
@@ -276,6 +280,8 @@ class HomeworkScreen extends StatefulWidget {
     this.customTasks = const [],
     required this.homeworks,
     required this.submissions,
+    this.homeworksListenable,
+    this.submissionsListenable,
     this.leaderboard = const [],
     this.classRoster = const [],
     this.isTeacherMode = true,
@@ -344,6 +350,8 @@ class _HomeworkScreenState extends State<HomeworkScreen>
   final Map<String, String> _hwTrackerClassFilter =
       {}; // hwId -> 'ALL' | '11A'..'11G'
   String _teacherTypeFilter = 'ALL';
+  String _teacherStatusTab = 'TODO'; // 'TODO' | 'DONE' | 'EXPIRED'
+  String _selectedTeacherHwId = 'ALL'; // 'ALL' or specific HomeworkAssignment.id
   String _studentSearchQuery = '';
 
   @override
@@ -358,15 +366,30 @@ class _HomeworkScreenState extends State<HomeworkScreen>
         : widget.initialClassFilter.trim().toUpperCase();
     _studentTabController = TabController(length: 3, vsync: this);
     _syncFromWidget();
+    widget.submissionsListenable?.addListener(_onLiveDataChanged);
+    widget.homeworksListenable?.addListener(_onLiveDataChanged);
     _initActiveStudent();
     if (_activeHomeworks.isNotEmpty) {
       _expandedTrackerHwIds.add(_activeHomeworks.first.id);
     }
   }
 
+  void _onLiveDataChanged() {
+    if (!mounted) return;
+    setState(_syncFromWidget);
+  }
+
   @override
   void didUpdateWidget(covariant HomeworkScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.submissionsListenable != widget.submissionsListenable) {
+      oldWidget.submissionsListenable?.removeListener(_onLiveDataChanged);
+      widget.submissionsListenable?.addListener(_onLiveDataChanged);
+    }
+    if (oldWidget.homeworksListenable != widget.homeworksListenable) {
+      oldWidget.homeworksListenable?.removeListener(_onLiveDataChanged);
+      widget.homeworksListenable?.addListener(_onLiveDataChanged);
+    }
     if (oldWidget.homeworks != widget.homeworks ||
         oldWidget.submissions != widget.submissions ||
         oldWidget.isTeacherMode != widget.isTeacherMode ||
@@ -385,8 +408,14 @@ class _HomeworkScreenState extends State<HomeworkScreen>
   }
 
   void _syncFromWidget() {
-    _homeworks = List<HomeworkAssignment>.from(widget.homeworks);
-    _submissions = List<StudentSubmissionRecord>.from(widget.submissions);
+    final liveHws = widget.homeworksListenable?.value;
+    final liveSubs = widget.submissionsListenable?.value;
+    _homeworks = List<HomeworkAssignment>.from(
+      liveHws != null && liveHws.isNotEmpty ? liveHws : widget.homeworks,
+    );
+    _submissions = List<StudentSubmissionRecord>.from(
+      liveSubs != null && liveSubs.isNotEmpty ? liveSubs : widget.submissions,
+    );
   }
 
   void _initActiveStudent() {
@@ -411,6 +440,8 @@ class _HomeworkScreenState extends State<HomeworkScreen>
 
   @override
   void dispose() {
+    widget.submissionsListenable?.removeListener(_onLiveDataChanged);
+    widget.homeworksListenable?.removeListener(_onLiveDataChanged);
     _studentTabController.dispose();
     super.dispose();
   }
@@ -677,26 +708,54 @@ class _HomeworkScreenState extends State<HomeworkScreen>
         .toList();
   }
 
+  bool _submissionMatchesHomework(
+    StudentSubmissionRecord s,
+    HomeworkAssignment hw,
+  ) {
+    if (s.itemType.trim().toLowerCase() == 'private_comment') return false;
+    final hwId = hw.id.trim().toLowerCase();
+    final targetId = hw.targetId.trim().toLowerCase();
+    final subHwId = s.homeworkId.trim().toLowerCase();
+    final subItemId = s.itemId.trim().toLowerCase();
+    if (hwId.isNotEmpty && (subHwId == hwId || subItemId == hwId)) {
+      return true;
+    }
+    if (targetId.isNotEmpty &&
+        (subItemId == targetId || subHwId == targetId)) {
+      return true;
+    }
+    final normHwTitle = hw.title
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^homework\s*:\s*'), '');
+    final normSubTitle = s.itemTitle.trim().toLowerCase();
+    if (normHwTitle.length >= 4 &&
+        normSubTitle.isNotEmpty &&
+        (normSubTitle == normHwTitle ||
+            normSubTitle.contains(normHwTitle) ||
+            normHwTitle.contains(normSubTitle))) {
+      final hwUnit = hw.unitId.trim().toUpperCase();
+      final subUnit = s.unitId.trim().toUpperCase();
+      if (hwUnit.isEmpty ||
+          hwUnit == 'ALL' ||
+          subUnit.isEmpty ||
+          hwUnit == subUnit) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   StudentSubmissionRecord? _latestSubmissionForStudent(
     HomeworkAssignment hw,
     String studentName,
   ) {
     final key = studentName.trim().toLowerCase();
     if (key.isEmpty) return null;
-    final hwId = hw.id.trim().toLowerCase();
-    final targetId = hw.targetId.trim().toLowerCase();
 
     final matches = _submissions.where((s) {
       if (s.studentName.trim().toLowerCase() != key) return false;
-      final subHwId = s.homeworkId.trim().toLowerCase();
-      final subItemId = s.itemId.trim().toLowerCase();
-      if (hwId.isNotEmpty && (subHwId == hwId || subItemId == hwId)) {
-        return true;
-      }
-      if (targetId.isNotEmpty && subItemId == targetId) {
-        return true;
-      }
-      return false;
+      return _submissionMatchesHomework(s, hw);
     }).toList()
       ..sort((a, b) => b.submittedAt.compareTo(a.submittedAt));
 
@@ -708,19 +767,12 @@ class _HomeworkScreenState extends State<HomeworkScreen>
     String classFilter = 'ALL',
     String? academicYear,
   }) {
-    final hwId = hw.id.trim().toLowerCase();
-    final targetId = hw.targetId.trim().toLowerCase();
     final byStudent = <String, StudentSubmissionRecord>{};
     final targetBaseClass = extractBaseClassCode(classFilter).toUpperCase();
     final yearTarget = academicYear ?? _selectedAcademicYear;
 
     for (final s in _submissions) {
-      final subHwId = s.homeworkId.trim().toLowerCase();
-      final subItemId = s.itemId.trim().toLowerCase();
-      final isMatch = (hwId.isNotEmpty &&
-              (subHwId == hwId || subItemId == hwId)) ||
-          (targetId.isNotEmpty && subItemId == targetId);
-      if (!isMatch) continue;
+      if (!_submissionMatchesHomework(s, hw)) continue;
 
       final studentRawCls = s.studentClass.trim().isNotEmpty
           ? s.studentClass.trim().toUpperCase()
@@ -911,37 +963,15 @@ class _HomeworkScreenState extends State<HomeworkScreen>
               child: const Icon(Icons.school_rounded, size: 22),
             ),
             const SizedBox(width: 10),
-            Expanded(
-              child: _isTeacherMode
-                  ? const Text(
-                      'Homework',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 20,
-                      ),
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Homework',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 18,
-                          ),
-                        ),
-                        Text(
-                          '$_activeStudentName ($_activeStudentClass)',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFFDBEAFE),
-                          ),
-                        ),
-                      ],
-                    ),
+            const Expanded(
+              child: Text(
+                'Homework',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 20,
+                ),
+              ),
             ),
           ],
         ),
@@ -1006,6 +1036,24 @@ class _HomeworkScreenState extends State<HomeworkScreen>
             ),
           if (_isTeacherMode)
             Padding(
+              padding: const EdgeInsets.only(right: 8, top: 8, bottom: 8),
+              child: FilledButton.tonalIcon(
+                key: const Key('open_homework_view_button'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white.withAlpha(36),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                icon: const Icon(Icons.dashboard_rounded, size: 18),
+                label: const Text(
+                  'Overview',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+                onPressed: _openDedicatedHomeworkViewScreen,
+              ),
+            ),
+          if (_isTeacherMode)
+            Padding(
               padding: const EdgeInsets.only(right: 12, top: 8, bottom: 8),
               child: FilledButton.icon(
                 key: const Key('create_homework_fab_button'),
@@ -1026,8 +1074,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
       ),
       body: Column(
         children: [
-          if (_isTeacherMode) _buildTopAcademicYearSelectorBar(),
-          if (_isTeacherMode) _buildTopClassSelectorBar(),
+          if (_isTeacherMode) _buildTopFilterDropdownRow(),
           Expanded(
             child: _isTeacherMode
                 ? _buildTeacherModeBody()
@@ -1072,6 +1119,129 @@ class _HomeworkScreenState extends State<HomeworkScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // SINGLE-ROW TOP FILTER BAR (Academic Year Dropdown + Class Dropdown)
+  // ---------------------------------------------------------------------------
+  Widget _buildTopFilterDropdownRow() {
+    final years = _availableAcademicYears;
+    final safeYear = (years.contains(_selectedAcademicYear) ||
+            _selectedAcademicYear == kAcademicYearAll)
+        ? _selectedAcademicYear
+        : kAcademicYearAll;
+    final safeClass = (kDefaultSevenClasses.contains(_selectedClassFilter) ||
+            _selectedClassFilter == 'ALL')
+        ? _selectedClassFilter
+        : 'ALL';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(
+          bottom: BorderSide(color: Colors.grey.shade200),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: InputDecorator(
+              decoration: const InputDecoration(
+                labelText: 'Academic Year',
+                prefixIcon: Icon(Icons.calendar_month_rounded, size: 18),
+                isDense: true,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                border: OutlineInputBorder(),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: const Key('hw_academic_year_dropdown'),
+                  value: safeYear,
+                  isExpanded: true,
+                  isDense: true,
+                  items: [
+                    const DropdownMenuItem(
+                      value: kAcademicYearAll,
+                      child: Text(
+                        'All Years',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    ...years.map(
+                      (y) => DropdownMenuItem(
+                        value: y,
+                        child: Text(
+                          y,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (val) {
+                    if (val == null) return;
+                    setState(() => _selectedAcademicYear = val);
+                  },
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: InputDecorator(
+              decoration: const InputDecoration(
+                labelText: 'Class',
+                prefixIcon: Icon(Icons.groups_rounded, size: 18),
+                isDense: true,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                border: OutlineInputBorder(),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: const Key('hw_class_filter_dropdown'),
+                  value: safeClass,
+                  isExpanded: true,
+                  isDense: true,
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'ALL',
+                      child: Text(
+                        'All Classes (11A–11G)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    ...kDefaultSevenClasses.map(
+                      (cls) => DropdownMenuItem(
+                        value: cls,
+                        child: Text(
+                          'Class $cls',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (val) {
+                    if (val == null) return;
+                    setState(() => _selectedClassFilter = val);
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1292,6 +1462,9 @@ class _HomeworkScreenState extends State<HomeworkScreen>
     );
     int totalSubmitted = 0;
     int totalGraded = 0;
+    final todoHomeworks = <HomeworkAssignment>[];
+    final doneHomeworks = <HomeworkAssignment>[];
+    final expiredHomeworks = <HomeworkAssignment>[];
     for (final hw in visibleHomeworks) {
       final subs = _allSubmissionsForHomework(
         hw,
@@ -1300,9 +1473,124 @@ class _HomeworkScreenState extends State<HomeworkScreen>
       );
       totalSubmitted += subs.length;
       totalGraded += subs.where((s) => s.gradedByTeacher).length;
+      if (hw.isExpired) {
+        expiredHomeworks.add(hw);
+      } else {
+        final targets = _targetStudentsForHomework(
+          hw,
+          classFilter: _selectedClassFilter,
+          academicYear: _selectedAcademicYear,
+        );
+        final allDone = targets.isNotEmpty
+            ? subs.length >= targets.length
+            : subs.isNotEmpty;
+        if (allDone) {
+          doneHomeworks.add(hw);
+        } else {
+          todoHomeworks.add(hw);
+        }
+      }
     }
 
-    return ListView(
+    final tabHomeworks = _teacherStatusTab == 'DONE'
+        ? doneHomeworks
+        : _teacherStatusTab == 'EXPIRED'
+            ? expiredHomeworks
+            : todoHomeworks;
+    final effectiveSelectedHwId = (_selectedTeacherHwId == 'ALL' ||
+            tabHomeworks.any((h) => h.id == _selectedTeacherHwId))
+        ? _selectedTeacherHwId
+        : 'ALL';
+    final displayedHomeworks = effectiveSelectedHwId == 'ALL'
+        ? tabHomeworks
+        : tabHomeworks.where((h) => h.id == effectiveSelectedHwId).toList();
+
+    return Column(
+      children: [
+        // Top Status Tabs: To Do | Done | Expired (matches Student Mode)
+        Material(
+          color: Colors.white,
+          elevation: 0.5,
+          child: Row(
+            children: [
+              for (final tab in [
+                (
+                  'TODO',
+                  'To Do (${todoHomeworks.length})',
+                  Icons.assignment_outlined,
+                ),
+                (
+                  'DONE',
+                  'Done (${doneHomeworks.length})',
+                  Icons.task_alt_rounded,
+                ),
+                (
+                  'EXPIRED',
+                  'Expired (${expiredHomeworks.length})',
+                  Icons.timer_off_outlined,
+                ),
+                (
+                  'OVERVIEW',
+                  'Overview',
+                  Icons.dashboard_rounded,
+                ),
+              ])
+                Expanded(
+                  child: InkWell(
+                    key: Key('teacher_hw_tab_${tab.$1.toLowerCase()}'),
+                    onTap: () {
+                      if (tab.$1 == 'OVERVIEW') {
+                        _openDedicatedHomeworkViewScreen();
+                        return;
+                      }
+                      setState(() => _teacherStatusTab = tab.$1);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: _teacherStatusTab == tab.$1
+                                ? const Color(0xFF1E3A8A)
+                                : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            tab.$3,
+                            size: 17,
+                            color: _teacherStatusTab == tab.$1
+                                ? const Color(0xFF1E3A8A)
+                                : const Color(0xFF64748B),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              tab.$2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13,
+                                color: _teacherStatusTab == tab.$1
+                                    ? const Color(0xFF1E3A8A)
+                                    : const Color(0xFF64748B),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView(
       padding: const EdgeInsets.all(16),
       children: [
         // Teacher Classroom Banner & Quick KPIs
@@ -1408,33 +1696,113 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                         ),
                       ],
                     ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.description_rounded, size: 17),
-                          label: const Text('Google Docs Assignment'),
-                          onPressed: () => _openCreateOrEditHomeworkDialog(
-                            initialType: 'google_doc',
+                    SizedBox(
+                      width: 290,
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Select Homework to View',
+                          isDense: true,
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          border: OutlineInputBorder(),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('teacher_select_homework_dropdown'),
+                            value: effectiveSelectedHwId,
+                            isExpanded: true,
+                            isDense: true,
+                            items: [
+                              DropdownMenuItem(
+                                value: 'ALL',
+                                child: Text(
+                                  'All Homework (${tabHomeworks.length})',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              ...tabHomeworks.map(
+                                (hw) => DropdownMenuItem(
+                                  value: hw.id,
+                                  child: Text(
+                                    '${hw.title}${hw.assignedClasses.isEmpty ? " (All)" : " (${hw.assignedClasses.join(', ')})"}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val == null) return;
+                              setState(() {
+                                _selectedTeacherHwId = val;
+                                if (val != 'ALL') {
+                                  _expandedTrackerHwIds.add(val);
+                                }
+                              });
+                            },
                           ),
                         ),
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.record_voice_over_rounded,
-                              size: 17),
-                          label: const Text('Voice Recording (Read Aloud)'),
-                          onPressed: () => _openCreateOrEditHomeworkDialog(
-                            initialType: 'voice_reading',
+                      ),
+                    ),
+                    SizedBox(
+                      width: 250,
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Quick Assign by Type',
+                          isDense: true,
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          border: OutlineInputBorder(),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('quick_assign_type_dropdown'),
+                            hint: const Text(
+                              'Choose Homework Type...',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            isExpanded: true,
+                            isDense: true,
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'google_doc',
+                                child: Text('Google Docs Assignment'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'voice_reading',
+                                child: Text('Voice Recording (Read Aloud)'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'test',
+                                child: Text('Unit Test'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'game',
+                                child: Text('Unit Game'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'exercise',
+                                child: Text('Vocab Exercise'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'task',
+                                child: Text('Custom Task'),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val == null) return;
+                              _openCreateOrEditHomeworkDialog(initialType: val);
+                            },
                           ),
                         ),
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.quiz_rounded, size: 17),
-                          label: const Text('Unit Test / Game'),
-                          onPressed: () => _openCreateOrEditHomeworkDialog(
-                            initialType: 'test',
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ],
                 ),
@@ -1484,7 +1852,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
         ),
         const SizedBox(height: 14),
 
-        if (visibleHomeworks.isEmpty)
+        if (displayedHomeworks.isEmpty)
           Card(
             elevation: 0,
             shape: RoundedRectangleBorder(
@@ -1498,9 +1866,13 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                   Icon(Icons.assignment_late_outlined,
                       size: 46, color: Colors.blueGrey.shade300),
                   const SizedBox(height: 10),
-                  const Text(
-                    'No Homework Assignments Found for This Filter',
-                    style: TextStyle(
+                  Text(
+                    _teacherStatusTab == 'DONE'
+                        ? 'No Completed Homework Yet'
+                        : _teacherStatusTab == 'EXPIRED'
+                            ? 'No Expired Homework'
+                            : 'No Homework Assignments Found for This Filter',
+                    style: const TextStyle(
                       fontWeight: FontWeight.w900,
                       fontSize: 16,
                     ),
@@ -1522,8 +1894,269 @@ class _HomeworkScreenState extends State<HomeworkScreen>
             ),
           )
         else
-          ...visibleHomeworks.map(_buildTeacherHomeworkCard),
+          ...displayedHomeworks.map(_buildTeacherHomeworkCard),
       ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openDedicatedHomeworkViewScreen() async {
+    String viewTab = _teacherStatusTab;
+    String viewClass = _selectedClassFilter;
+    String viewHwId = _selectedTeacherHwId;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (viewCtx) => StatefulBuilder(
+          builder: (ctx, setViewState) {
+            final filtered = _activeHomeworks.where((hw) {
+              if (!_isHomeworkVisibleForAcademicYear(hw, _selectedAcademicYear)) {
+                return false;
+              }
+              if (!_isHomeworkVisibleForClass(hw, viewClass)) return false;
+              return true;
+            }).toList();
+
+            final todoList = <HomeworkAssignment>[];
+            final doneList = <HomeworkAssignment>[];
+            final expiredList = <HomeworkAssignment>[];
+            for (final hw in filtered) {
+              if (hw.isExpired) {
+                expiredList.add(hw);
+              } else {
+                final subs = _allSubmissionsForHomework(
+                  hw,
+                  classFilter: viewClass,
+                  academicYear: _selectedAcademicYear,
+                );
+                final targets = _targetStudentsForHomework(
+                  hw,
+                  classFilter: viewClass,
+                  academicYear: _selectedAcademicYear,
+                );
+                final allDone = targets.isNotEmpty
+                    ? subs.length >= targets.length
+                    : subs.isNotEmpty;
+                if (allDone) {
+                  doneList.add(hw);
+                } else {
+                  todoList.add(hw);
+                }
+              }
+            }
+
+            final activeTabList = viewTab == 'DONE'
+                ? doneList
+                : viewTab == 'EXPIRED'
+                    ? expiredList
+                    : todoList;
+            final safeHwId = (viewHwId == 'ALL' ||
+                    activeTabList.any((h) => h.id == viewHwId))
+                ? viewHwId
+                : 'ALL';
+            final shown = safeHwId == 'ALL'
+                ? activeTabList
+                : activeTabList.where((h) => h.id == safeHwId).toList();
+
+            return Scaffold(
+              backgroundColor: const Color(0xFFF1F5F9),
+              appBar: AppBar(
+                backgroundColor: const Color(0xFF1E3A8A),
+                foregroundColor: Colors.white,
+                title: const Text(
+                  'Homework Overview',
+                  style: TextStyle(fontWeight: FontWeight.w900),
+                ),
+              ),
+              body: Column(
+                children: [
+                  // Top Tabs: To Do | Done | Expired
+                  Material(
+                    color: Colors.white,
+                    elevation: 0.5,
+                    child: Row(
+                      children: [
+                        for (final tab in [
+                          ('TODO', 'To Do (${todoList.length})',
+                              Icons.assignment_outlined),
+                          ('DONE', 'Done (${doneList.length})',
+                              Icons.task_alt_rounded),
+                          ('EXPIRED', 'Expired (${expiredList.length})',
+                              Icons.timer_off_outlined),
+                        ])
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => setViewState(() {
+                                viewTab = tab.$1;
+                                viewHwId = 'ALL';
+                              }),
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: viewTab == tab.$1
+                                          ? const Color(0xFF1E3A8A)
+                                          : Colors.transparent,
+                                      width: 3,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      tab.$3,
+                                      size: 17,
+                                      color: viewTab == tab.$1
+                                          ? const Color(0xFF1E3A8A)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        tab.$2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 13,
+                                          color: viewTab == tab.$1
+                                              ? const Color(0xFF1E3A8A)
+                                              : const Color(0xFF64748B),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Class + Exact Homework Selector Bar
+                  Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 170,
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'Class',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              border: OutlineInputBorder(),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: viewClass,
+                                isExpanded: true,
+                                isDense: true,
+                                items: [
+                                  const DropdownMenuItem(
+                                    value: 'ALL',
+                                    child: Text('All Classes (11A–11G)',
+                                        overflow: TextOverflow.ellipsis),
+                                  ),
+                                  ...kDefaultSevenClasses.map(
+                                    (c) => DropdownMenuItem(
+                                      value: c,
+                                      child: Text('Class $c'),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (val) {
+                                  if (val == null) return;
+                                  setViewState(() {
+                                    viewClass = val;
+                                    viewHwId = 'ALL';
+                                  });
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 340,
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'Select Exact Homework',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              border: OutlineInputBorder(),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: safeHwId,
+                                isExpanded: true,
+                                isDense: true,
+                                items: [
+                                  DropdownMenuItem(
+                                    value: 'ALL',
+                                    child: Text(
+                                      'All in Tab (${activeTabList.length})',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  ...activeTabList.map(
+                                    (hw) => DropdownMenuItem(
+                                      value: hw.id,
+                                      child: Text(
+                                        hw.title,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (val) {
+                                  if (val == null) return;
+                                  setViewState(() {
+                                    viewHwId = val;
+                                    if (val != 'ALL') {
+                                      _expandedTrackerHwIds.add(val);
+                                    }
+                                  });
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: shown.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'No homework assignments in this tab.',
+                              style: TextStyle(
+                                color: Color(0xFF64748B),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          )
+                        : ListView(
+                            padding: const EdgeInsets.all(16),
+                            children:
+                                shown.map(_buildTeacherHomeworkCard).toList(),
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -2213,93 +2846,474 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                   final sub = entry.submission;
                   final maxPts =
                       sub.maxScore > 0 ? sub.maxScore : hw.maxScore.round();
-                  return Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
+                  return Material(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    child: InkWell(
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.green.shade200),
-                    ),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                      onTap: () => _openStudentSubmissionReportScreen(
+                        hw: hw,
+                        submission: sub,
+                        student: entry.student,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.green.shade200),
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            CircleAvatar(
-                              radius: 13,
-                              backgroundColor: Colors.green.shade100,
-                              child: Text(
-                                entry.student.order <= 60
-                                    ? '${entry.student.order}'
-                                    : '✓',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.green.shade900,
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircleAvatar(
+                                  radius: 13,
+                                  backgroundColor: Colors.green.shade100,
+                                  child: Text(
+                                    entry.student.order <= 60
+                                        ? '${entry.student.order}'
+                                        : '✓',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.green.shade900,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${entry.student.name} (${entry.student.className})',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                          color: Color(0xFF1E3A8A),
+                                          decoration: TextDecoration.underline,
+                                          fontFamilyFallback:
+                                              kKhmerNameFontFallback,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${sub.gradedByTeacher ? "Graded" : "Turned In"} • ${sub.totalScore}/$maxPts pts'
+                                        '${sub.isLate ? " • LATE" : ""}'
+                                        '${sub.teacherFeedback.isNotEmpty ? " • 💬 ${sub.teacherFeedback}" : ""}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${entry.student.name} (${entry.student.className})',
-                                    style: const TextStyle(
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                  ),
+                                  icon: const Icon(Icons.assessment_rounded,
+                                      size: 15),
+                                  label: const Text(
+                                    'Report',
+                                    style: TextStyle(
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w800,
-                                      fontSize: 13,
                                     ),
                                   ),
-                                  Text(
-                                    '${sub.gradedByTeacher ? "Graded" : "Turned In"} • ${sub.totalScore}/$maxPts pts'
-                                    '${sub.isLate ? " • LATE" : ""}'
-                                    '${sub.teacherFeedback.isNotEmpty ? " • 💬 ${sub.teacherFeedback}" : ""}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                  onPressed: () =>
+                                      _openStudentSubmissionReportScreen(
+                                    hw: hw,
+                                    submission: sub,
+                                    student: entry.student,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                FilledButton.tonalIcon(
+                                  key: Key(
+                                      'grade_submission_btn_${hw.id}_${entry.student.name}'),
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                  ),
+                                  icon: const Icon(Icons.grading_rounded,
+                                      size: 16),
+                                  label: Text(
+                                    sub.gradedByTeacher
+                                        ? 'Edit Grade'
+                                        : 'Grade Work',
                                     style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: Color(0xFF475569),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
-                                ],
-                              ),
+                                  onPressed: () =>
+                                      _openGradeStudentSubmissionDialog(
+                                    hw: hw,
+                                    submission: sub,
+                                    student: entry.student,
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                        FilledButton.tonalIcon(
-                          key: Key(
-                              'grade_submission_btn_${hw.id}_${entry.student.name}'),
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                          icon: const Icon(Icons.grading_rounded, size: 16),
-                          label: Text(
-                            sub.gradedByTeacher ? 'Edit Grade' : 'Grade Work',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          onPressed: () => _openGradeStudentSubmissionDialog(
-                            hw: hw,
-                            submission: sub,
-                            student: entry.student,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   );
                 },
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _openStudentSubmissionReportScreen({
+    required HomeworkAssignment hw,
+    required StudentSubmissionRecord submission,
+    required _ClassStudentEntry student,
+  }) async {
+    final maxPts = submission.maxScore > 0
+        ? submission.maxScore
+        : hw.maxScore.round().clamp(1, 100000);
+    final earnedPts = submission.totalScore.clamp(0, maxPts);
+    final missedPts = (maxPts - earnedPts).clamp(0, maxPts);
+    final pct = maxPts > 0 ? ((earnedPts / maxPts) * 100).round() : 0;
+
+    final sectionRows = <({String label, int earned, int total, IconData icon})>[
+      if (submission.grammarTotal > 0)
+        (
+          label: 'Grammar Section',
+          earned: submission.grammarScore,
+          total: submission.grammarTotal,
+          icon: Icons.spellcheck_rounded,
+        ),
+      if (submission.vocabTotal > 0)
+        (
+          label: 'Vocabulary Section',
+          earned: submission.vocabScore,
+          total: submission.vocabTotal,
+          icon: Icons.menu_book_rounded,
+        ),
+      if (submission.pronunciationTotal > 0)
+        (
+          label: 'Pronunciation Section',
+          earned: submission.pronunciationScore,
+          total: submission.pronunciationTotal,
+          icon: Icons.record_voice_over_rounded,
+        ),
+    ];
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (reportCtx) => Scaffold(
+          backgroundColor: const Color(0xFFF1F5F9),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF1E3A8A),
+            foregroundColor: Colors.white,
+            title: Text(
+              'Student Report • ${student.name}',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w900,
+                fontFamilyFallback: kKhmerNameFontFallback,
+              ),
+            ),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white.withAlpha(35),
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: const Icon(Icons.grading_rounded, size: 17),
+                  label: Text(
+                    submission.gradedByTeacher ? 'Edit Grade' : 'Grade Work',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  onPressed: () {
+                    Navigator.of(reportCtx).pop();
+                    _openGradeStudentSubmissionDialog(
+                      hw: hw,
+                      submission: submission,
+                      student: student,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(18),
+            children: [
+              // Summary Header Card
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: pct >= 80
+                        ? const [Color(0xFF065F46), Color(0xFF10B981)]
+                        : pct >= 50
+                            ? const [Color(0xFF1E3A8A), Color(0xFF2563EB)]
+                            : const [Color(0xFF991B1B), Color(0xFFDC2626)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${student.name} (Class ${student.className})',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                        fontFamilyFallback: kKhmerNameFontFallback,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      hw.title,
+                      style: const TextStyle(
+                        color: Color(0xFFDBEAFE),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _buildHeaderStatPill(
+                          icon: Icons.stars_rounded,
+                          label: 'Total Score',
+                          value: '$earnedPts / $maxPts pts ($pct%)',
+                        ),
+                        _buildHeaderStatPill(
+                          icon: Icons.check_circle_rounded,
+                          label: 'Points Earned',
+                          value: '+$earnedPts pts',
+                        ),
+                        _buildHeaderStatPill(
+                          icon: Icons.cancel_rounded,
+                          label: 'Points Missed',
+                          value: '-$missedPts pts',
+                        ),
+                        _buildHeaderStatPill(
+                          icon: Icons.schedule_rounded,
+                          label: submission.isLate ? 'Submitted (LATE)' : 'Submitted',
+                          value: _formatDateTimeShort(submission.submittedAt),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Section-by-Section / Score Breakdown Card
+              Card(
+                elevation: 1,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Score Breakdown (Points Earned vs. Missed)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (sectionRows.isNotEmpty)
+                        ...sectionRows.map((sec) {
+                          final secMissed =
+                              (sec.total - sec.earned).clamp(0, sec.total);
+                          final secPct = sec.total > 0
+                              ? ((sec.earned / sec.total) * 100).round()
+                              : 0;
+                          final passed = secMissed == 0;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: passed
+                                  ? const Color(0xFFF0FDF4)
+                                  : const Color(0xFFFFF7ED),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: passed
+                                    ? Colors.green.shade200
+                                    : Colors.orange.shade200,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  sec.icon,
+                                  color: passed
+                                      ? Colors.green.shade700
+                                      : Colors.orange.shade800,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        sec.label,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Got ${sec.earned}/${sec.total} pts ($secPct%) • Missed $secMissed pts',
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  passed
+                                      ? Icons.check_circle_rounded
+                                      : Icons.error_outline_rounded,
+                                  color: passed
+                                      ? Colors.green.shade700
+                                      : Colors.red.shade600,
+                                ),
+                              ],
+                            ),
+                          );
+                        })
+                      else
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: missedPts == 0
+                                ? const Color(0xFFF0FDF4)
+                                : const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: missedPts == 0
+                                  ? Colors.green.shade200
+                                  : Colors.red.shade200,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                missedPts == 0
+                                    ? Icons.check_circle_rounded
+                                    : Icons.info_outline_rounded,
+                                color: missedPts == 0
+                                    ? Colors.green.shade700
+                                    : Colors.red.shade700,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '${submission.itemTitle.isNotEmpty ? submission.itemTitle : hw.title}\n'
+                                  'Earned: $earnedPts / $maxPts pts ($pct%) • Missed: $missedPts pts',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+
+              if (submission.submittedText.trim().isNotEmpty ||
+                  submission.googleDocUrl.trim().isNotEmpty ||
+                  submission.teacherFeedback.trim().isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Card(
+                  elevation: 1,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Submission Details & Feedback',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        if (submission.googleDocUrl.trim().isNotEmpty)
+                          SelectableText(
+                            'Google Doc: ${submission.googleDocUrl.trim()}',
+                            style: const TextStyle(
+                              color: Color(0xFF2563EB),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        if (submission.submittedText.trim().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          SelectableText(submission.submittedText.trim()),
+                        ],
+                        if (submission.teacherFeedback.trim().isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Teacher Feedback: ${submission.teacherFeedback.trim()}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1E3A8A),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -2569,21 +3583,81 @@ class _HomeworkScreenState extends State<HomeworkScreen>
 
     String selectedActivityId = existing?.targetId ?? '';
 
+    List<_AssignableActivityItem> filterActivitiesFor(
+      String type,
+      String unitId,
+    ) {
+      final normU = unitId.trim().toUpperCase();
+      final normP = BookContentSeed.parentUnitIdFor(unitId).trim().toUpperCase();
+      final byType = activities.where((a) => a.targetType == type).toList();
+      if (type == 'test') {
+        return byType.where((a) {
+          final u = a.unitId.trim().toUpperCase();
+          final p = BookContentSeed.parentUnitIdFor(a.unitId).trim().toUpperCase();
+          return u == normU || (normP.isNotEmpty && p == normP);
+        }).toList();
+      }
+      final exact = byType
+          .where((a) => a.unitId.trim().toUpperCase() == normU)
+          .toList();
+      if (exact.isNotEmpty) return exact;
+      return byType.where((a) {
+        final p = BookContentSeed.parentUnitIdFor(a.unitId).trim().toUpperCase();
+        return normP.isNotEmpty && p == normP;
+      }).toList();
+    }
+
+    String buildAutoTitle(
+      String type,
+      String unitId,
+      _AssignableActivityItem? activity,
+    ) {
+      if (activity != null &&
+          (type == 'test' || type == 'game' || type == 'exercise')) {
+        return 'Homework: ${activity.title}';
+      }
+      switch (type) {
+        case 'google_doc':
+          return 'Google Docs Assignment: Unit $unitId';
+        case 'voice_reading':
+          return 'Voice Reading: Unit $unitId Read Aloud';
+        case 'test':
+          return 'Homework: Unit $unitId Test';
+        case 'game':
+          return 'Homework: Unit $unitId Game';
+        case 'exercise':
+          return 'Homework: Unit $unitId Exercise';
+        default:
+          return 'Homework: Unit $unitId Task';
+      }
+    }
+
+    if (existing == null && titleCtrl.text.trim().isEmpty) {
+      final initMatches = filterActivitiesFor(selectedType, selectedUnitId);
+      final firstAct = initMatches.isNotEmpty ? initMatches.first : null;
+      if (firstAct != null &&
+          (selectedType == 'test' ||
+              selectedType == 'game' ||
+              selectedType == 'exercise')) {
+        selectedActivityId = firstAct.targetId;
+      }
+      titleCtrl.text = buildAutoTitle(selectedType, selectedUnitId, firstAct);
+    }
+
     await showDialog<void>(
       context: context,
       builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
-            final matchingActivities = activities
-                .where((a) => a.targetType == selectedType)
-                .toList();
+            final matchingActivities =
+                filterActivitiesFor(selectedType, selectedUnitId);
             if ((selectedType == 'test' ||
                     selectedType == 'game' ||
                     selectedType == 'exercise') &&
                 matchingActivities.isNotEmpty &&
-                !matchingActivities.any((a) => a.targetId == selectedActivityId)) {
+                !matchingActivities
+                    .any((a) => a.targetId == selectedActivityId)) {
               selectedActivityId = matchingActivities.first.targetId;
-              selectedUnitId = matchingActivities.first.unitId;
             }
 
             return AlertDialog(
@@ -2686,15 +3760,25 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                                     if (v == null) return;
                                     setDialogState(() {
                                       selectedType = v;
-                                      if (selectedType == 'google_doc' &&
-                                          existing == null) {
-                                        titleCtrl.text =
-                                            'Google Docs Assignment: Unit $selectedUnitId';
-                                      } else if (selectedType ==
-                                              'voice_reading' &&
-                                          existing == null) {
-                                        titleCtrl.text =
-                                            'Voice Reading: Unit $selectedUnitId Read Aloud';
+                                      final nextMatches = filterActivitiesFor(
+                                        selectedType,
+                                        selectedUnitId,
+                                      );
+                                      final firstAct = nextMatches.isNotEmpty
+                                          ? nextMatches.first
+                                          : null;
+                                      if (selectedType == 'test' ||
+                                          selectedType == 'game' ||
+                                          selectedType == 'exercise') {
+                                        selectedActivityId =
+                                            firstAct?.targetId ?? '';
+                                      }
+                                      if (existing == null) {
+                                        titleCtrl.text = buildAutoTitle(
+                                          selectedType,
+                                          selectedUnitId,
+                                          firstAct,
+                                        );
                                       }
                                     });
                                   },
@@ -2744,7 +3828,29 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      setDialogState(() => selectedUnitId = v);
+                                      setDialogState(() {
+                                        selectedUnitId = v;
+                                        final nextMatches = filterActivitiesFor(
+                                          selectedType,
+                                          selectedUnitId,
+                                        );
+                                        final firstAct = nextMatches.isNotEmpty
+                                            ? nextMatches.first
+                                            : null;
+                                        if (selectedType == 'test' ||
+                                            selectedType == 'game' ||
+                                            selectedType == 'exercise') {
+                                          selectedActivityId =
+                                              firstAct?.targetId ?? '';
+                                        }
+                                        if (existing == null) {
+                                          titleCtrl.text = buildAutoTitle(
+                                            selectedType,
+                                            selectedUnitId,
+                                            firstAct,
+                                          );
+                                        }
+                                      });
                                     }
                                   },
                                 ),
@@ -2911,7 +4017,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                               selectedType == 'exercise')) ...[
                         InputDecorator(
                           decoration: const InputDecoration(
-                            labelText: 'Select Target In-App Activity',
+                            labelText: 'Activity',
                             isDense: true,
                           ),
                           child: DropdownButtonHideUnderline(
@@ -2937,7 +4043,9 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                                 );
                                 setDialogState(() {
                                   selectedActivityId = found.targetId;
-                                  selectedUnitId = found.unitId;
+                                  if (selectedType != 'test') {
+                                    selectedUnitId = found.unitId;
+                                  }
                                   titleCtrl.text = 'Homework: ${found.title}';
                                 });
                               },
@@ -3116,7 +4224,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
 
                       // Custom Max Score Field + Quick Chips (10, 20, 50, 100 pts)
                       const Text(
-                        '2. Custom Max Score & Grading Scale',
+                        '2. Score & Grading',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 13,
@@ -3196,34 +4304,38 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                             ),
                           ),
                           const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.date_range_rounded, size: 18),
-                            label: const Text('Pick Due Date'),
-                            onPressed: () async {
-                              final pickedDate = await showDatePicker(
-                                context: ctx,
-                                initialDate:
-                                    DateTime.now().add(const Duration(days: 1)),
-                                firstDate: DateTime(2025),
-                                lastDate: DateTime(2030),
-                              );
-                              if (pickedDate == null || !ctx.mounted) return;
-                              final pickedTime = await showTimePicker(
-                                context: ctx,
-                                initialTime:
-                                    const TimeOfDay(hour: 17, minute: 0),
-                              );
-                              final dt = DateTime(
-                                pickedDate.year,
-                                pickedDate.month,
-                                pickedDate.day,
-                                pickedTime?.hour ?? 17,
-                                pickedTime?.minute ?? 0,
-                              );
-                              setDialogState(() {
-                                dueDateCtrl.text = _formatDateTimeShort(dt);
-                              });
-                            },
+                          Tooltip(
+                            message: 'Pick Due Date & Time',
+                            child: IconButton.outlined(
+                              icon: const Icon(Icons.calendar_month_rounded,
+                                  size: 20),
+                              onPressed: () async {
+                                final pickedDate = await showDatePicker(
+                                  context: ctx,
+                                  initialDate: DateTime.now()
+                                      .add(const Duration(days: 1)),
+                                  firstDate: DateTime(2025),
+                                  lastDate: DateTime(2030),
+                                );
+                                if (pickedDate == null || !ctx.mounted) return;
+                                final pickedTime = await showTimePicker(
+                                  context: ctx,
+                                  initialEntryMode: TimePickerEntryMode.dial,
+                                  initialTime:
+                                      const TimeOfDay(hour: 17, minute: 0),
+                                );
+                                final dt = DateTime(
+                                  pickedDate.year,
+                                  pickedDate.month,
+                                  pickedDate.day,
+                                  pickedTime?.hour ?? 17,
+                                  pickedTime?.minute ?? 0,
+                                );
+                                setDialogState(() {
+                                  dueDateCtrl.text = _formatDateTimeShort(dt);
+                                });
+                              },
+                            ),
                           ),
                         ],
                       ),
@@ -3267,6 +4379,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                                 if (d == null || !ctx.mounted) return;
                                 final t = await showTimePicker(
                                   context: ctx,
+                                  initialEntryMode: TimePickerEntryMode.dial,
                                   initialTime:
                                       TimeOfDay.fromDateTime(selectedExpiryDate),
                                 );
@@ -3499,6 +4612,23 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                         _homeworks.insert(0, hw);
                       }
                       _expandedTrackerHwIds.add(hw.id);
+                      // Ensure the newly created/edited homework is immediately visible
+                      // even if the teacher currently has a different class/type/year filter active.
+                      if (!_isHomeworkVisibleForClass(hw, _selectedClassFilter)) {
+                        _selectedClassFilter = hw.assignedClasses.length == 1
+                            ? extractBaseClassCode(hw.assignedClasses.first)
+                                .toUpperCase()
+                            : 'ALL';
+                      }
+                      if (!_isHomeworkVisibleForAcademicYear(
+                          hw, _selectedAcademicYear)) {
+                        _selectedAcademicYear = kAcademicYearAll;
+                      }
+                      if (_teacherTypeFilter != 'ALL' &&
+                          hw.targetType != _teacherTypeFilter) {
+                        _teacherTypeFilter = 'ALL';
+                      }
+                      _teacherStatusTab = hw.isExpired ? 'EXPIRED' : 'TODO';
                     });
 
                     if (existing != null && widget.onUpdateHomework != null) {
@@ -4128,6 +5258,7 @@ class _HomeworkScreenState extends State<HomeworkScreen>
                           fontWeight: FontWeight.w900,
                           fontSize: 14,
                           color: Color(0xFF1E3A8A),
+                          fontFamilyFallback: kKhmerNameFontFallback,
                         ),
                       ),
                       Text(

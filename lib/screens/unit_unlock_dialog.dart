@@ -8,6 +8,15 @@ const String kAbaPayWayPaymentLinkUrl =
 const int kStarsPerUnitUnlock = 50;
 const int kDiamondsPerUnitUnlock = 3;
 
+/// Bakan High School 50% Off Promo Code (`DavidEG11`, case-insensitive).
+/// Flip [kEnableBakanPromoCode] to `false` anytime to disable the promo cleanly.
+const bool kEnableBakanPromoCode = true;
+const String kBakanPromoCode = 'DavidEG11';
+
+bool isValidBakanPromoCode(String raw) =>
+    kEnableBakanPromoCode &&
+    raw.trim().toLowerCase() == kBakanPromoCode.toLowerCase();
+
 /// Comprehensive Unit Unlock Dialog offering 3 distinct unlock mechanisms:
 /// 1. One-time payment ($1.00 USD) via ABA KHQR / Request ID -> Unlocks the WHOLE BOOK (all units & lessons)
 /// 2. Unlock with Stars (50 Stars = 1 Unit)
@@ -48,8 +57,11 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   final TextEditingController _activationKeyController = TextEditingController();
+  final TextEditingController _promoCodeController = TextEditingController();
   bool _isVerifying = false;
   String? _keyError;
+  bool _promoApplied = false;
+  String? _promoError;
   bool _copied = false;
 
   @override
@@ -62,7 +74,30 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
   void dispose() {
     _tabController.dispose();
     _activationKeyController.dispose();
+    _promoCodeController.dispose();
     super.dispose();
+  }
+
+  void _applyPromoCode() {
+    final raw = _promoCodeController.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _promoApplied = false;
+        _promoError = null;
+      });
+      return;
+    }
+    if (isValidBakanPromoCode(raw)) {
+      setState(() {
+        _promoApplied = true;
+        _promoError = null;
+      });
+    } else {
+      setState(() {
+        _promoApplied = false;
+        _promoError = 'Invalid promo code. Leave blank to pay regular price.';
+      });
+    }
   }
 
   void _copyRequestId() {
@@ -132,9 +167,11 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
         );
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'ABA PayWay link copied! Open it in your browser to pay \$0.50.',
+              _promoApplied
+                  ? 'ABA PayWay link copied! Pay \$0.50 USD (50% OFF with $kBakanPromoCode).'
+                  : 'ABA PayWay link copied! Open it in your browser to pay \$1.00 USD.',
             ),
           ),
         );
@@ -145,9 +182,11 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'ABA PayWay link copied! Open it in your browser to pay \$0.50.',
+              _promoApplied
+                  ? 'ABA PayWay link copied! Pay \$0.50 USD (50% OFF with $kBakanPromoCode).'
+                  : 'ABA PayWay link copied! Open it in your browser to pay \$1.00 USD.',
             ),
           ),
         );
@@ -156,8 +195,11 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
   }
 
   Future<void> _sendRequestIdToTeacherTelegram() async {
+    final amountStr = _promoApplied
+        ? '\$0.50 USD (Bakan High School 50% OFF — Promo Code: $kBakanPromoCode)'
+        : '\$1.00 USD';
     final message =
-        'Hello Teacher, I paid \$1.00 USD to unlock the whole English Grade 11 book (all units).\nMy Device Request ID: ${widget.deviceRequestId}';
+        'Hello Teacher, I paid $amountStr to unlock the whole English Grade 11 book (all units).\nMy Device Request ID: ${widget.deviceRequestId}';
     await Clipboard.setData(ClipboardData(text: widget.deviceRequestId));
     if (mounted) {
       setState(() => _copied = true);
@@ -510,6 +552,7 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
   }
 
   Widget _buildPaymentTab() {
+    final effectivePrice = _promoApplied ? '\$0.50' : '\$1.00';
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -520,19 +563,30 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
             decoration: BoxDecoration(
               color: Colors.green.shade50,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.green.shade200),
+              border: Border.all(
+                color: _promoApplied
+                    ? const Color(0xFF16A34A)
+                    : Colors.green.shade200,
+                width: _promoApplied ? 1.8 : 1.0,
+              ),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Icon(Icons.auto_awesome_rounded, color: Color(0xFF15803D), size: 18),
-                    SizedBox(width: 6),
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Color(0xFF15803D),
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'ONE-TIME \$1.00 USD • UNLOCKS WHOLE BOOK',
-                        style: TextStyle(
+                        _promoApplied
+                            ? 'ONE-TIME \$0.50 USD (50% OFF!) • UNLOCKS WHOLE BOOK'
+                            : 'ONE-TIME \$1.00 USD • UNLOCKS WHOLE BOOK',
+                        style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w900,
                           color: Color(0xFF15803D),
@@ -541,14 +595,107 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
                     ),
                   ],
                 ),
-                SizedBox(height: 4),
+                const SizedBox(height: 4),
                 Text(
-                  'Pay \$1.00 once to unlock ALL Units (Units 1–35) and every lesson in the whole book forever. (To unlock 1 unit free, use $kStarsPerUnitUnlock Stars or $kDiamondsPerUnitUnlock Diamonds.)',
-                  style: TextStyle(fontSize: 11.5, color: Color(0xFF166534), height: 1.3),
+                  _promoApplied
+                      ? 'Bakan High School promo ($kBakanPromoCode) applied! Pay $effectivePrice USD (regular \$1.00) once to unlock ALL Units (Units 1–35) forever.'
+                      : 'Pay \$1.00 once to unlock ALL Units (Units 1–35) and every lesson in the whole book forever. (To unlock 1 unit free, use $kStarsPerUnitUnlock Stars or $kDiamondsPerUnitUnlock Diamonds.)',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: Color(0xFF166534),
+                    height: 1.3,
+                  ),
                 ),
               ],
             ),
           ),
+          if (kEnableBakanPromoCode) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _promoApplied
+                    ? const Color(0xFFECFDF5)
+                    : const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _promoApplied
+                      ? const Color(0xFF22C55E)
+                      : const Color(0xFFCBD5E1),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('unlock_promo_code_field'),
+                          controller: _promoCodeController,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: InputDecoration(
+                            labelText: 'Promo Code (Optional — Bakan High School)',
+                            hintText: 'Enter promo code for 50% off',
+                            prefixIcon: const Icon(
+                              Icons.local_offer_rounded,
+                              size: 18,
+                            ),
+                            isDense: true,
+                            errorText: _promoError,
+                            border: const OutlineInputBorder(),
+                          ),
+                          onChanged: (_) {
+                            if (_promoError != null) {
+                              setState(() => _promoError = null);
+                            }
+                          },
+                          onSubmitted: (_) => _applyPromoCode(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        key: const Key('unlock_promo_apply_btn'),
+                        onPressed: _promoApplied
+                            ? () {
+                                setState(() {
+                                  _promoApplied = false;
+                                  _promoError = null;
+                                  _promoCodeController.clear();
+                                });
+                              }
+                            : _applyPromoCode,
+                        child: Text(_promoApplied ? 'Remove' : 'Apply'),
+                      ),
+                    ],
+                  ),
+                  if (_promoApplied) ...[
+                    const SizedBox(height: 6),
+                    const Row(
+                      children: [
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 16,
+                          color: Color(0xFF15803D),
+                        ),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '50% OFF applied for Bakan High School! (\$1.00 → \$0.50 USD)',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF15803D),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
 
           // Direct ABA PayWay Checkout Link Button
@@ -564,9 +711,11 @@ class _UnitUnlockDialogState extends State<UnitUnlockDialog>
             ),
             onPressed: _openAbaPayWayLink,
             icon: const Icon(Icons.payment_rounded, size: 20),
-            label: const Text(
-              'Pay \$0.50 Online with ABA PayWay',
-              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+            label: Text(
+              _promoApplied
+                  ? 'Pay \$0.50 Online with ABA PayWay (50% OFF)'
+                  : 'Pay \$1.00 Online with ABA PayWay',
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
             ),
           ),
           const SizedBox(height: 12),

@@ -10,9 +10,15 @@ import 'package:image_picker/image_picker.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../main.dart'
-    show speakWordAloud, playAppSoundEffect, VoiceRecognitionMode;
+    show
+        speakWordAloud,
+        playAppSoundEffect,
+        VoiceRecognitionMode,
+        normalizeVoiceMode,
+        resolveEffectiveVoiceMode;
 import '../models/vocab_models.dart';
 import '../services/google_drive_sync_service.dart';
+import '../utils/app_logic_helpers.dart';
 import 'early_exit_penalty_guard.dart';
 
 /// Widget helper to render either an asset image or a local file image.
@@ -82,7 +88,7 @@ class UnitTestRunnerScreen extends StatefulWidget {
     required this.studentName,
     required this.backgroundColor,
     this.backgroundImagePath = '',
-    this.initialVoiceMode = VoiceRecognitionMode.combined,
+    this.initialVoiceMode = VoiceRecognitionMode.online,
     required this.onTestCompleted,
     this.onAbandonedWithPenalty,
     this.appSwitchLockoutDuration = kDefaultAppSwitchLockoutDuration,
@@ -157,12 +163,15 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
 
   VocabWord get _currentPronWord => _pronWords[_pronIdx];
 
+  bool _manualOfflineSelected = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _lockoutUntilMs = widget.initialLockoutUntilMs;
-    _activeVoiceMode = widget.initialVoiceMode;
+    _activeVoiceMode = normalizeVoiceMode(widget.initialVoiceMode);
+    _manualOfflineSelected = _activeVoiceMode == VoiceRecognitionMode.offline;
     _remainingTestSeconds =
         widget.unitTest.durationMinutes.clamp(5, 29) * 60;
     _testCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -338,11 +347,13 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
       return;
     }
 
-    final modeLabel = _activeVoiceMode == VoiceRecognitionMode.online
-        ? 'Online'
-        : _activeVoiceMode == VoiceRecognitionMode.offline
-            ? 'Offline'
-            : 'Online+Offline';
+    final effectiveMode = _manualOfflineSelected
+        ? VoiceRecognitionMode.offline
+        : await resolveEffectiveVoiceMode(VoiceRecognitionMode.online);
+    if (!mounted) return;
+    _activeVoiceMode = effectiveMode;
+    final modeLabel =
+        _activeVoiceMode == VoiceRecognitionMode.offline ? 'Offline' : 'Online';
 
     setState(() {
       _isListening = true;
@@ -421,28 +432,42 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
     }
 
     final targetNorm = _normalizeSpelling(cleanTarget);
-    final targetPhonetic = _phoneticCode(targetNorm);
+    final spokenList = cleanSpoken
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    final targetWordCount = cleanTarget
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .length;
 
-    final words = <String>{
-      ...cleanSpoken.split(RegExp(r'\s+')),
+    // Reject long unrelated chatter / random sentences so students cannot get
+    // points by talking casually around the microphone.
+    if (spokenList.length > targetWordCount + 2) {
+      return false;
+    }
+
+    final candidates = <String>{
+      ...spokenList,
       cleanSpoken.replaceAll(' ', ''),
     };
-    for (final rawWord in words) {
+    for (final rawWord in candidates) {
       if (rawWord.isEmpty) continue;
       final w = _normalizeSpelling(rawWord);
       if (w == targetNorm ||
-          w == '${targetNorm}s' ||
-          '${w}s' == targetNorm ||
-          w == '${targetNorm}es' ||
-          '${w}es' == targetNorm) {
+          (targetNorm.length >= 4 &&
+              (w == '${targetNorm}s' ||
+                  '${w}s' == targetNorm ||
+                  w == '${targetNorm}es' ||
+                  '${w}es' == targetNorm))) {
         return true;
       }
-      if (targetPhonetic.length >= 2 && _phoneticCode(w) == targetPhonetic) {
-        return true;
-      }
-      final allowedDistance = targetNorm.length >= 6 ? 3 : 2;
-      if (targetNorm.length >= 4 &&
-          _editDistance(w, targetNorm) <= allowedDistance) {
+      // Strict single-character tolerance ONLY for long words (7+ letters) that
+      // share the exact same first letter; never accept unrelated words!
+      if (targetNorm.length >= 7 &&
+          w.length >= 6 &&
+          w[0] == targetNorm[0] &&
+          _editDistance(w, targetNorm) <= 1) {
         return true;
       }
     }
@@ -676,20 +701,20 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
               if (_activeSection == 2 && !_testFinished)
                 PopupMenuButton<VoiceRecognitionMode>(
                   tooltip: 'Switch Voice Recognition Mode',
-                  initialValue: _activeVoiceMode,
-                  onSelected: (mode) => setState(() => _activeVoiceMode = mode),
+                  initialValue: normalizeVoiceMode(_activeVoiceMode),
+                  onSelected: (mode) => setState(() {
+                    _activeVoiceMode = normalizeVoiceMode(mode);
+                    _manualOfflineSelected =
+                        _activeVoiceMode == VoiceRecognitionMode.offline;
+                  }),
                   itemBuilder: (_) => const [
                     PopupMenuItem(
-                      value: VoiceRecognitionMode.combined,
-                      child: Text('Mode: Online & Offline Combined'),
-                    ),
-                    PopupMenuItem(
                       value: VoiceRecognitionMode.online,
-                      child: Text('Mode: Online Recognition'),
+                      child: Text('Online'),
                     ),
                     PopupMenuItem(
                       value: VoiceRecognitionMode.offline,
-                      child: Text('Mode: Offline Recognition'),
+                      child: Text('Offline'),
                     ),
                   ],
                   child: Padding(
@@ -702,11 +727,9 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
                           : VisualDensity.standard,
                       avatar: const Icon(Icons.settings_voice, size: 16),
                       label: Text(
-                        _activeVoiceMode == VoiceRecognitionMode.online
-                            ? 'Online'
-                            : _activeVoiceMode == VoiceRecognitionMode.offline
-                                ? 'Offline'
-                                : 'Online+Offline',
+                        _activeVoiceMode == VoiceRecognitionMode.offline
+                            ? 'Offline'
+                            : 'Online',
                       ),
                     ),
                   ),
@@ -976,7 +999,7 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
               children: [
                 Expanded(
                   child: Text(
-                    question.prompt,
+                    simplifyPromptForStudents(question.prompt),
                     style: TextStyle(
                       fontSize: isNarrow ? 17.5 : 19,
                       fontWeight: FontWeight.bold,
@@ -987,7 +1010,8 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
                 IconButton(
                   tooltip: 'Listen to Question',
                   icon: Icon(Icons.volume_up_rounded, color: sectionColor),
-                  onPressed: () => speakWordAloud(question.prompt),
+                  onPressed: () =>
+                      speakWordAloud(simplifyPromptForStudents(question.prompt)),
                 ),
               ],
             ),
@@ -1328,15 +1352,11 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
                 runSpacing: 6,
                 children: [
                   Text(
-                    _wordRevealed
-                        ? _currentPronWord.word
-                        : _currentPronWord.imagePaths.isNotEmpty
-                            ? '???'
-                            : _currentPronWord.word,
+                    _currentPronWord.word,
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          fontSize: isNarrow ? 24 : null,
-                          fontWeight: FontWeight.bold,
+                          fontSize: isNarrow ? 26 : 30,
+                          fontWeight: FontWeight.w900,
                           color: _wordRevealed
                               ? (_pronouncedCorrectly
                                   ? Colors.green.shade700
@@ -1376,7 +1396,7 @@ class _UnitTestRunnerScreenState extends State<UnitTestRunnerScreen>
             const SizedBox(height: 10),
             Text(
               _spokenText.isEmpty
-                  ? 'Look at the picture and say the word aloud (Attempt ${_attemptsUsed + 1} of $maxAttemptsPerWord)'
+                  ? 'Read the word aloud clearly (Attempt ${_attemptsUsed + 1} of $maxAttemptsPerWord)'
                   : 'Heard: "$_spokenText"',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium,

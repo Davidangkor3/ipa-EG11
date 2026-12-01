@@ -126,6 +126,11 @@ class LeaderboardEntry {
   String proSignature;
   int consecutivePerfectFirstAttempt;
   int bestPerfectFirstAttemptStreak;
+  int readAloudScore;
+  int gameScore;
+  int testScore;
+  int monthlyScore;
+  String monthlyScoreKey;
 
   LeaderboardEntry({
     required this.studentName,
@@ -159,6 +164,11 @@ class LeaderboardEntry {
     this.proSignature = '',
     this.consecutivePerfectFirstAttempt = 0,
     this.bestPerfectFirstAttemptStreak = 0,
+    this.readAloudScore = 0,
+    this.gameScore = 0,
+    this.testScore = 0,
+    this.monthlyScore = 0,
+    this.monthlyScoreKey = '',
   })  : unlockedUnits = List<int>.from(unlockedUnits ?? const [1, 2, 3]),
         unlockedBadges = List<String>.from(unlockedBadges ?? const []),
         updatedAt = updatedAt ?? DateTime.now();
@@ -195,6 +205,11 @@ class LeaderboardEntry {
     String? proSignature,
     int? consecutivePerfectFirstAttempt,
     int? bestPerfectFirstAttemptStreak,
+    int? readAloudScore,
+    int? gameScore,
+    int? testScore,
+    int? monthlyScore,
+    String? monthlyScoreKey,
   }) =>
       LeaderboardEntry(
         studentName: studentName ?? this.studentName,
@@ -230,6 +245,11 @@ class LeaderboardEntry {
             this.consecutivePerfectFirstAttempt,
         bestPerfectFirstAttemptStreak: bestPerfectFirstAttemptStreak ??
             this.bestPerfectFirstAttemptStreak,
+        readAloudScore: readAloudScore ?? this.readAloudScore,
+        gameScore: gameScore ?? this.gameScore,
+        testScore: testScore ?? this.testScore,
+        monthlyScore: monthlyScore ?? this.monthlyScore,
+        monthlyScoreKey: monthlyScoreKey ?? this.monthlyScoreKey,
       );
 
   Map<String, dynamic> toJson() => {
@@ -264,6 +284,11 @@ class LeaderboardEntry {
         'proSignature': proSignature,
         'consecutivePerfectFirstAttempt': consecutivePerfectFirstAttempt,
         'bestPerfectFirstAttemptStreak': bestPerfectFirstAttemptStreak,
+        'readAloudScore': readAloudScore,
+        'gameScore': gameScore,
+        'testScore': testScore,
+        'monthlyScore': monthlyScore,
+        'monthlyScoreKey': monthlyScoreKey,
       };
 
   factory LeaderboardEntry.fromJson(Map<String, dynamic> json) =>
@@ -313,6 +338,11 @@ class LeaderboardEntry {
             (json['consecutivePerfectFirstAttempt'] as num?)?.toInt() ?? 0,
         bestPerfectFirstAttemptStreak:
             (json['bestPerfectFirstAttemptStreak'] as num?)?.toInt() ?? 0,
+        readAloudScore: (json['readAloudScore'] as num?)?.toInt() ?? 0,
+        gameScore: (json['gameScore'] as num?)?.toInt() ?? 0,
+        testScore: (json['testScore'] as num?)?.toInt() ?? 0,
+        monthlyScore: (json['monthlyScore'] as num?)?.toInt() ?? 0,
+        monthlyScoreKey: json['monthlyScoreKey'] as String? ?? '',
       );
 }
 
