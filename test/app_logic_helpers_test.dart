@@ -369,15 +369,9 @@ void main() {
   });
 
   group('Google Desktop OAuth defaults', () {
-    test('built-in client ID and secret defaults are populated', () {
-      expect(
-        kDefaultGoogleDesktopClientId,
-        '867123169750-obltr3df50pt3i930h7f3oepjec7r8us.apps.googleusercontent.com',
-      );
-      expect(
-        kDefaultGoogleDesktopClientSecret,
-        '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',
-      );
+    test('built-in client ID and secret defaults are empty in IPA build', () {
+      expect(kDefaultGoogleDesktopClientId, isEmpty);
+      expect(kDefaultGoogleDesktopClientSecret, isEmpty);
       final service = GoogleDriveSyncService();
       expect(service.desktopOAuthClientId, kDefaultGoogleDesktopClientId);
       expect(
