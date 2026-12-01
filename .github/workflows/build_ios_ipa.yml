@@ -1,0 +1,167 @@
+name: Build Student iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "auto (signed if Apple secrets set, else unsigned .ipa) | signed | unsigned"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - signed
+          - unsigned
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+
+jobs:
+  build-ios-ipa:
+    name: Build iOS IPA on macOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Install Dart & Flutter dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos lib
+
+      - name: Determine signing mode
+        id: signing
+        env:
+          INPUT_MODE: ${{ github.event.inputs.build_mode || 'auto' }}
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          has_secrets="false"
+          if [[ -n "$IOS_CERTIFICATE_BASE64" && -n "$IOS_CERTIFICATE_PASSWORD" && -n "$IOS_PROVISIONING_PROFILE_BASE64" ]]; then
+            has_secrets="true"
+          fi
+
+          if [[ "$INPUT_MODE" == "unsigned" ]]; then
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+          elif [[ "$INPUT_MODE" == "signed" ]]; then
+            if [[ "$has_secrets" != "true" ]]; then
+              echo "::error::Signed mode selected, but IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, or IOS_PROVISIONING_PROFILE_BASE64 secret is missing."
+              exit 1
+            fi
+            echo "mode=signed" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$has_secrets" == "true" ]]; then
+              echo "mode=signed" >> "$GITHUB_OUTPUT"
+            else
+              echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Optional Bundle ID override
+        if: ${{ vars.IOS_BUNDLE_ID != '' }}
+        env:
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+        run: |
+          sed -i '' "s/com.example.vocabTeacherApp/${IOS_BUNDLE_ID}/g" ios/Runner.xcodeproj/project.pbxproj
+
+      - name: Install Apple signing certificate & provisioning profile
+        if: steps.signing.outputs.mode == 'signed'
+        id: apple_sign
+        env:
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'ci-temp-keychain-pass' }}
+          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
+        run: |
+          set -euo pipefail
+          CERT_PATH="$RUNNER_TEMP/build_certificate.p12"
+          PROFILE_PATH="$RUNNER_TEMP/build_profile.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+          EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+
+          echo "$IOS_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$PROFILE_PLIST")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print :Name" "$PROFILE_PLIST")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" "$PROFILE_PLIST")
+          APP_ID_FULL=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$PROFILE_PLIST")
+          BUNDLE_ID="${APP_ID_FULL#${TEAM_ID}.}"
+          EXPORT_BUNDLE_ID="${IOS_BUNDLE_ID:-com.example.vocabTeacherApp}"
+          if [[ -n "$BUNDLE_ID" && "$BUNDLE_ID" != *'*'* ]]; then
+            EXPORT_BUNDLE_ID="$BUNDLE_ID"
+            sed -i '' "s/com.example.vocabTeacherApp/${EXPORT_BUNDLE_ID}/g" ios/Runner.xcodeproj/project.pbxproj
+          fi
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          if [[ -n "$IOS_EXPORT_OPTIONS_PLIST_BASE64" ]]; then
+            echo "$IOS_EXPORT_OPTIONS_PLIST_BASE64" | base64 --decode > "$EXPORT_PLIST"
+          else
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>method</key>\n  <string>%s</string>\n  <key>signingStyle</key>\n  <string>manual</string>\n  <key>teamID</key>\n  <string>%s</string>\n  <key>provisioningProfiles</key>\n  <dict>\n    <key>%s</key>\n    <string>%s</string>\n  </dict>\n</dict>\n</plist>\n' \
+              "$EXPORT_METHOD" "$TEAM_ID" "$EXPORT_BUNDLE_ID" "$PROFILE_NAME" > "$EXPORT_PLIST"
+          fi
+
+          echo "export_plist=$EXPORT_PLIST" >> "$GITHUB_OUTPUT"
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Signed iOS IPA
+        if: steps.signing.outputs.mode == 'signed'
+        run: |
+          set -euo pipefail
+          flutter build ipa --release --dart-define=STUDENT_ONLY=true --export-options-plist="${{ steps.apple_sign.outputs.export_plist }}"
+          mkdir -p dist_ios
+          IPA_FILE=$(find build/ios/ipa -name "*.ipa" | head -n 1)
+          cp "$IPA_FILE" "dist_ios/EnglishGrade11-Student-iOS-Signed.ipa"
+          ls -lh "dist_ios/EnglishGrade11-Student-iOS-Signed.ipa"
+
+      - name: Build Unsigned iOS IPA (Sideloadly / AltStore / SideStore)
+        if: steps.signing.outputs.mode == 'unsigned'
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign --dart-define=STUDENT_ONLY=true
+          mkdir -p dist_ios/Payload
+          cp -R build/ios/iphoneos/Runner.app dist_ios/Payload/
+          cd dist_ios
+          zip -r -y "EnglishGrade11-Student-iOS-Unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "EnglishGrade11-Student-iOS-Unsigned.ipa"
+
+      - name: Clean up temporary Apple signing credentials
+        if: always() && steps.signing.outputs.mode == 'signed'
+        run: |
+          security delete-keychain "${{ steps.apple_sign.outputs.keychain_path }}" || true
+          rm -f "$RUNNER_TEMP/build_certificate.p12" "$RUNNER_TEMP/build_profile.mobileprovision" "$RUNNER_TEMP/profile.plist" "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EnglishGrade11-Student-iOS-${{ steps.signing.outputs.mode }}
+          path: dist_ios/*.ipa
+          retention-days: 30
